@@ -1,36 +1,82 @@
-# PocketDuck on iPhone (SideStore)
+# PocketDuck on iPhone: install guide (SideStore)
 
-An iOS app can only be built on a Mac. This repo builds it on a GitHub macOS runner instead, so a Windows PC is enough.
-The result is an **unsigned** `.ipa`. SideStore signs it on the iPhone with the user's own Apple ID, so no paid Apple Developer account is needed.
+**You need:**
+- An iPhone on **iOS 16.4 or newer**, with a passcode set
+- A 64-bit **Windows PC**, used once
+- A USB cable and **Wi-Fi**
+- An **Apple Account (Apple ID)**. A spare one is safer, but your normal one works.
 
-## 1. Build the .ipa
+**Download PocketDuck:** https://github.com/Tkw-Git/PocketDuck_IOS/releases (latest `PocketDuck-v…-ios-unsigned.ipa`)
 
-1. Push this `app/` folder to a GitHub repository (private is fine).
-2. On GitHub, open **Actions → "iOS IPA (unsigned, for SideStore)" → Run workflow**.
-3. Wait about 20–40 minutes. Open the finished run and download `PocketDuck-v<version>-ios-unsigned.ipa` under **Artifacts**. GitHub wraps it in a `.zip`, so unzip it first.
+---
 
-Or push a version tag (for example `git tag v2.4.6 && git push origin v2.4.6`). The same build runs and attaches the `.ipa` to a GitHub **Release**, which is easier to download on the iPhone.
+## Part 1: Set up the PC (one time)
 
-Free GitHub plan: macOS minutes count much faster than Linux ones, so a private repo gets only a handful of iOS builds a month. Public repos build free.
+1. Install **iTunes** from Apple: https://www.apple.com/itunes/download/win64
+   If that doesn't work, install the **Apple Devices** app from the Microsoft Store instead.
+2. Install **iloader** from https://iloader.app. The Windows `.msi` is the recommended download.
 
-## 2. Install on the iPhone
+## Part 2: Set up the iPhone (one time)
 
-1. Install SideStore by following https://docs.sidestore.io. It needs a computer once, for the pairing file.
-2. Get the `.ipa` onto the iPhone (Safari download from the Release, or Files / iCloud Drive).
-3. In SideStore, go to **My Apps → +** and pick the `.ipa`. Sign in with the Apple ID when SideStore asks.
-4. On the iPhone, open **Settings → General → VPN & Device Management** and trust the developer profile if iOS asks.
+3. From the App Store, install **LocalDevVPN**.
+4. Open LocalDevVPN, tap **Connect**, and allow the VPN configuration.
 
-With a free Apple ID, apps expire after **7 days**. Open SideStore and press **Refresh** before then. The data inside PocketDuck is kept. A free Apple ID can have at most 3 sideloaded apps, and SideStore counts as one of them.
+## Part 3: Install SideStore (one time)
+
+5. Plug the iPhone into the PC with the cable. On the iPhone, tap **Trust** and enter your passcode.
+6. Open **iloader** on the PC and sign in with your Apple Account. The email is case-sensitive.
+7. Select your iPhone, then click **Install SideStore (Stable)**. Wait until it finishes.
+8. On the iPhone, go to **Settings → General → VPN & Device Management**. Under **Developer App**, tap your Apple Account, tap **Trust "…"**, then **Trust** again.
+9. Go to **Settings → Privacy & Security**, scroll to the bottom, and turn **Developer Mode** on. The iPhone restarts. After it restarts, tap **Turn On** and enter your passcode.
+10. Install the pairing file. In iloader, click **Manage Pairing File**, then click **Place** next to SideStore.
+    If it fails, click **Delete Stored Pairing**, tap **Trust** on the iPhone again, and repeat.
+11. Make sure LocalDevVPN shows **Connected**. Open **SideStore** and sign in with the **same** Apple Account.
+12. In SideStore, open **My Apps** and tap the **7 DAYS** button next to SideStore. If it asks to revoke or create a certificate, tap **Yes** or **Refresh Now**.
+
+You can unplug the iPhone now. The PC is no longer needed.
+
+## Part 4: Install PocketDuck
+
+13. On the iPhone, open **Safari** and go to https://github.com/Tkw-Git/PocketDuck_IOS/releases
+14. Under the newest release, tap **`PocketDuck-v…-ios-unsigned.ipa`**, then **Download**. It saves to **Files → Downloads**.
+15. Make sure LocalDevVPN is **Connected** and you're on Wi-Fi.
+16. Open **SideStore**, go to **My Apps**, tap **+** at the top, and pick the `.ipa` from Downloads.
+17. Wait while SideStore signs and installs it. **PocketDuck** appears on the home screen.
+
+## Part 5: Keep it working
+
+- **Refresh every 7 days.** Connect LocalDevVPN, open SideStore, go to **My Apps**, and tap **Refresh All**. SideStore also tries to do this in the background.
+  If an app expires, it won't open, but its data is kept. Refreshing brings it back.
+- **Updating PocketDuck:** download the new `.ipa` and add it the same way (**My Apps → +**). It installs over the old version and keeps the data.
+- **Limits of a free Apple Account:** at most 3 sideloaded apps at once, and SideStore counts as one. You can also register at most 10 new app IDs per week.
+- **After an iOS update or iPhone reset,** the pairing file can stop working. Repeat step 10 with the PC.
+
+## Moving data from Android
+
+1. On Android, open PocketDuck and tap **Settings → Back up now**. Save or send the file.
+2. Get the file onto the iPhone, for example through iCloud Drive, Google Drive, or by emailing it to yourself.
+3. On the iPhone, open PocketDuck and tap **Settings → Restore from backup**, then pick the file.
 
 ## What's different on iPhone
 
 | Feature | iPhone |
 |---|---|
-| Scan receipts, on-phone text reading (ML Kit), AI check | Works |
-| Accounts, budgets, Excel/CSV import, backup and restore | Works |
-| Face ID app lock | Works |
-| Reading bank payment notifications | **Not possible.** iOS does not let apps read other apps' notifications. Hidden on iPhone. |
-| "Share to PocketDuck" from other apps, PDF receipts | Not yet. The share extension is off for iOS. |
-| Auto-crop document scanner | Android only. iPhone uses the normal camera, then reads the text. |
+| Receipt scanning, on-phone text reading, AI check | Works |
+| Accounts, budgets, CSV/Excel import, backup and restore | Works |
+| Face ID lock | Works |
+| Reading bank payment notifications | **Not possible.** iOS blocks it for all apps. |
+| "Share to PocketDuck" from other apps, PDF receipts | Not yet |
+| Auto-crop document scanner | Android only. iPhone uses the normal camera. |
 
-To move data from the Android phone, press **Settings → Back up now** on Android, get the file onto the iPhone, then press **Restore from backup** there.
+## If something goes wrong
+
+- **"Unable to verify app" or the app won't open:** check steps 8 and 9 (Trust and Developer Mode).
+- **SideStore can't install or refresh:** LocalDevVPN must be **Connected** and the phone must be on **Wi-Fi**. If it still fails, redo step 10.
+- **"Maximum number of apps":** remove another sideloaded app in SideStore. Free accounts are limited to 3.
+- Full SideStore docs: https://docs.sidestore.io
+
+---
+
+## For the developer: building the .ipa
+
+GitHub builds it on a Mac runner, using `.github/workflows/ios-ipa.yml`. Push a new tag such as `v2.4.7` to build, and the `.ipa` gets attached to that tag's Release. You can also start it from **Actions → "iOS IPA (unsigned, for SideStore)" → Run workflow**.
