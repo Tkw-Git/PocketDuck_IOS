@@ -1,0 +1,28 @@
+diff --git a/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecognitionModule.swift b/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecognitionModule.swift
+index 0357141..99d9423 100644
+--- a/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecognitionModule.swift
++++ b/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecognitionModule.swift
+@@ -22,7 +22,8 @@ public class RNMLKitTextRecognitionModule: Module {
+         do {
+           let result = try await textRecognizer.process(image.visionImage)
+           
+-          promise.resolve(mapTextToRecord(result))
++          // Built inline: naming ML Kit's Text type clashes with SwiftUI.Text (re-exported by ExpoModulesCore).
++          promise.resolve(TextRecord(text: result.text, blocks: result.blocks.map(mapTextBlockToRecord)))
+         } catch {
+           promise.reject(
+               NSError(domain: ERROR_DOMAIN, code: 1, userInfo: [NSLocalizedDescriptionKey: "Error occurred: \(error)"])
+diff --git a/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecord.swift b/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecord.swift
+index 7672854..8214b2a 100644
+--- a/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecord.swift
++++ b/node_modules/@infinitered/react-native-mlkit-text-recognition/ios/RNMLKitTextRecord.swift
+@@ -70,9 +70,3 @@ func mapTextBlockToRecord(_ textBlock: TextBlock) -> BlockRecord {
+     )
+ }
+ 
+-func mapTextToRecord(_ text: Text) -> TextRecord {
+-    return TextRecord(
+-        text: text.text,
+-        blocks: text.blocks.map(mapTextBlockToRecord)
+-    )
+-}
