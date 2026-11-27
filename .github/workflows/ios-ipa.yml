@@ -1,0 +1,99 @@
+# Builds an UNSIGNED PocketDuck .ipa on a GitHub macOS runner, for sideloading with SideStore / AltStore.
+# SideStore signs it on the iPhone with your own Apple ID, so no Apple Developer account or certificate is needed here.
+#
+# Run it: GitHub → Actions → "iOS IPA (unsigned, for SideStore)" → Run workflow.
+# Pushing a tag like v2.4.6 also runs it and attaches the .ipa to a GitHub Release.
+name: iOS IPA (unsigned, for SideStore)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # only used to attach the .ipa to a Release when a tag is pushed
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      # The Sentry plugin has no org/project set: skip the sourcemap/dSYM upload (same as the Android build).
+      SENTRY_DISABLE_AUTO_UPLOAD: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      CI: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Pick newest stable Xcode (Expo SDK 58 needs 26.4+)
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|_rc|release_candidate' | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: pods-${{ runner.os }}-
+
+      - name: Generate the iOS project (prebuild + pod install)
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Build without code signing
+        run: |
+          set -o pipefail
+          WS=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WS" .xcworkspace)
+          echo "Workspace $WS, scheme $SCHEME"
+          FORMAT=cat
+          command -v xcbeautify >/dev/null && FORMAT="xcbeautify --renderer github-actions"
+          xcodebuild \
+            -workspace "$WS" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build | $FORMAT
+
+      - name: Package .ipa
+        id: pkg
+        run: |
+          APP=$(ls -d ios/build/Build/Products/Release-iphoneos/*.app | head -1)
+          VERSION=$(node -p "require('./app.json').expo.version")
+          NAME="PocketDuck-v${VERSION}-ios-unsigned.ipa"
+          rm -rf ipa-out && mkdir -p ipa-out/Payload
+          cp -R "$APP" ipa-out/Payload/
+          (cd ipa-out && zip -qry "../$NAME" Payload)
+          ls -lh "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: ${{ steps.pkg.outputs.name }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to GitHub Release (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "PocketDuck $GITHUB_REF_NAME" --notes "Unsigned iOS build for SideStore."
+          gh release upload "$GITHUB_REF_NAME" "${{ steps.pkg.outputs.name }}" --clobber

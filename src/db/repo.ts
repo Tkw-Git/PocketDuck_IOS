@@ -1,0 +1,696 @@
+// Data access. All money values are integer cents.
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { randomUUID } from 'expo-crypto';
+import { merchantKey } from '../lib/merchant';
+import { nestingError } from '../lib/categories';
+import type { DraftTxn } from '../lib/ocr';
+import type { TradeKind } from '../lib/networth';
+import { balanceSql, seedDefaultCategories } from './schema';
+import { AUTO_COLOR, detectProvider } from '../lib/banks';
+import { notifyDataChanged } from '../lib/dataEvents';
+
+export const uid = () => randomUUID();
+const now = () => new Date().toISOString();
+
+// ---------- types ----------
+export type AccountType = 'cash' | 'bank' | 'ewallet' | 'credit' | 'loan' | 'investment' | 'asset';
+export const LIABILITY_TYPES: AccountType[] = ['credit', 'loan'];
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  asset_class: string | null;
+  currency: string;
+  opening_balance: number;
+  icon: string;
+  color: string;
+  credit_limit: number | null;
+  credit_statement_day: number | null;
+  credit_due_day: number | null;
+  interest_rate: number | null;
+  maturity_date: string | null;
+  include_in_networth: number;
+  sort_order: number;
+  archived: number;
+  /** Detected or chosen bank / e-wallet key (lib/banks.ts). */
+  provider?: string | null;
+  /** Custom icon picked from the gallery. */
+  logo_uri?: string | null;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  kind: 'expense' | 'income';
+  icon: string;
+  color: string;
+  sort_order: number;
+}
+
+/**
+ * lend = money out to people (a split I paid), settle = money back from people.
+ * adjust = a balance correction (amount is signed: + adds, − removes). None of these are spending or income.
+ */
+export type TxnType = 'expense' | 'income' | 'transfer' | 'lend' | 'settle' | 'adjust';
+
+export interface Txn {
+  id: string;
+  type: TxnType;
+  amount: number;
+  currency: string;
+  account_id: string;
+  to_account_id: string | null;
+  category_id: string | null;
+  date: string;
+  time: string | null;
+  merchant: string;
+  merchant_key: string;
+  note: string | null;
+  source: string;
+  receipt_id: string | null;
+  /** v2: set when the bill is part of a split. */
+  split_id?: string | null;
+  /** v2 trips: the trip, and the original foreign amount (minor units) + RM rate. `amount` stays RM. */
+  trip_id?: string | null;
+  orig_amount?: number | null;
+  orig_currency?: string | null;
+  fx_rate?: number | null;
+  /** v2.1: created by a repeating record. */
+  recurring_id?: string | null;
+}
+
+export interface Holding {
+  id: string;
+  account_id: string;
+  asset_class: 'stock' | 'crypto' | 'gold';
+  symbol: string;
+  name: string | null;
+  exchange: string | null;
+  quote_currency: string;
+}
+
+export interface Trade {
+  id: string;
+  holding_id: string;
+  kind: TradeKind;
+  qty: number;
+  price: number;
+  fee: number;
+  fx_rate: number;
+  trade_date: string;
+  transfer_txn_id: string | null;
+  created_at: string;
+}
+
+/** Shape positionFromTrades needs. created_at orders trades entered on the same day. */
+export const toTradeInput = (t: Trade) => ({ kind: t.kind, qty: t.qty, price: t.price, fee: t.fee, fxRate: t.fx_rate, tradeDate: t.trade_date, createdAt: t.created_at });
+
+export interface PriceRow {
+  symbol: string;
+  price: number;
+  currency: string;
+  price_myr: number;
+  change_pct: number | null;
+  as_of: string;
+}
+
+export interface Suggestion {
+  id: string;
+  batch_id: string;
+  source: string;
+  payload: SuggestionPayload;
+  status: 'pending' | 'saved' | 'dismissed';
+  duplicate_of: string | null;
+  image_uri: string | null;
+  created_at: string;
+}
+export interface SuggestionPayload extends DraftTxn {
+  accountId?: string | null;
+  receiptId?: string | null;
+  warning?: string | null;
+  /** v2: caught from a bank / e-wallet notification. */
+  notif?: { package: string; label: string; postedAt: number; kind: 'expense' | 'income' | 'reload' };
+  /** v2: money moved between two of your accounts (paired bank debit + wallet reload). Saved as a transfer. */
+  transfer?: { from: string; to: string };
+}
+
+// ---------- settings ----------
+export async function getSetting(db: SQLiteDatabase, key: string): Promise<string | null> {
+  const r = await db.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [key]);
+  return r?.value ?? null;
+}
+export async function setSetting(db: SQLiteDatabase, key: string, value: string | null) {
+  if (value === null) await db.runAsync('DELETE FROM settings WHERE key = ?', [key]);
+  else await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, value]);
+}
+
+// ---------- accounts ----------
+export function listAccounts(db: SQLiteDatabase, includeArchived = false) {
+  return db.getAllAsync<Account>(
+    `SELECT * FROM accounts WHERE deleted_at IS NULL ${includeArchived ? '' : 'AND archived = 0'} ORDER BY sort_order, created_at`,
+  );
+}
+export function getAccount(db: SQLiteDatabase, id: string) {
+  return db.getFirstAsync<Account>('SELECT * FROM accounts WHERE id = ?', [id]);
+}
+export async function saveAccount(db: SQLiteDatabase, a: Partial<Account> & { name: string; type: AccountType }): Promise<string> {
+  const t = now();
+  const id = a.id ?? uid();
+  await db.runAsync(
+    `INSERT INTO accounts (id,name,type,asset_class,currency,opening_balance,icon,color,credit_limit,credit_statement_day,credit_due_day,
+       interest_rate,maturity_date,include_in_networth,sort_order,archived,provider,logo_uri,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET name=excluded.name,type=excluded.type,asset_class=excluded.asset_class,currency=excluded.currency,
+       opening_balance=excluded.opening_balance,icon=excluded.icon,color=excluded.color,credit_limit=excluded.credit_limit,
+       credit_statement_day=excluded.credit_statement_day,credit_due_day=excluded.credit_due_day,interest_rate=excluded.interest_rate,
+       maturity_date=excluded.maturity_date,include_in_networth=excluded.include_in_networth,archived=excluded.archived,
+       provider=excluded.provider,logo_uri=excluded.logo_uri,updated_at=excluded.updated_at`,
+    [
+      id, a.name, a.type, a.asset_class ?? null, a.currency ?? 'MYR', a.opening_balance ?? 0, a.icon ?? iconFor(a.type),
+      a.color ?? AUTO_COLOR, a.credit_limit ?? null, a.credit_statement_day ?? null, a.credit_due_day ?? null,
+      a.interest_rate ?? null, a.maturity_date ?? null, a.include_in_networth ?? 1, a.sort_order ?? 99, a.archived ?? 0,
+      a.provider !== undefined ? a.provider : detectProvider(a.name)?.key ?? null, a.logo_uri ?? null, t, t,
+    ],
+  );
+  return id;
+}
+export async function deleteAccount(db: SQLiteDatabase, id: string) {
+  const t = now();
+  await db.runAsync('UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, id]);
+}
+export function iconFor(type: AccountType): string {
+  return (
+    { cash: 'cash', bank: 'business', ewallet: 'phone-portrait', credit: 'card', loan: 'document-text', investment: 'trending-up', asset: 'diamond' } as const
+  )[type];
+}
+
+/** Ledger balance per account (opening + flows). For investment accounts this is the uninvested cash. */
+export async function accountBalances(db: SQLiteDatabase, asOf?: string): Promise<Map<string, number>> {
+  const params = asOf ? [asOf, asOf] : [];
+  const rows = await db.getAllAsync<{ id: string; bal: number }>(balanceSql(!!asOf), params);
+  return new Map(rows.map((r) => [r.id, r.bal]));
+}
+
+// ---------- categories ----------
+export function listCategories(db: SQLiteDatabase) {
+  return db.getAllAsync<Category>('SELECT * FROM categories WHERE deleted_at IS NULL ORDER BY kind DESC, sort_order, name');
+}
+export async function saveCategory(db: SQLiteDatabase, c: Partial<Category> & { name: string; kind: 'expense' | 'income' }) {
+  if (c.parent_id) {
+    const err = nestingError(await listCategories(db), c.id, c.parent_id);
+    if (err) throw new Error(err);
+  }
+  const t = now();
+  const id = c.id ?? uid();
+  await db.runAsync(
+    `INSERT INTO categories (id,name,parent_id,kind,icon,color,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET name=excluded.name,parent_id=excluded.parent_id,kind=excluded.kind,icon=excluded.icon,
+       color=excluded.color,updated_at=excluded.updated_at`,
+    [id, c.name, c.parent_id ?? null, c.kind, c.icon ?? 'pricetag', c.color ?? '#8A94A6', c.sort_order ?? 999, t, t],
+  );
+  return id;
+}
+export async function deleteCategory(db: SQLiteDatabase, id: string) {
+  const t = now();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('UPDATE categories SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, id]);
+    await db.runAsync('UPDATE categories SET parent_id = NULL, updated_at = ? WHERE parent_id = ?', [t, id]);
+    await db.runAsync('UPDATE transactions SET category_id = NULL, updated_at = ? WHERE category_id = ?', [t, id]);
+    await db.runAsync('DELETE FROM merchant_memory WHERE category_id = ?', [id]);
+    await db.runAsync('UPDATE budgets SET deleted_at = ?, updated_at = ? WHERE category_id = ?', [t, t, id]);
+  });
+}
+
+// ---------- transactions ----------
+export interface TxnFilter {
+  month?: string;
+  from?: string;
+  to?: string;
+  search?: string;
+  categoryId?: string;
+  accountId?: string;
+  type?: TxnType;
+  limit?: number;
+}
+export function listTransactions(db: SQLiteDatabase, f: TxnFilter = {}) {
+  const where = ['t.deleted_at IS NULL'];
+  const p: (string | number)[] = [];
+  const add = (cond: string, ...params: (string | number)[]) => {
+    where.push(cond);
+    p.push(...params);
+  };
+  if (f.month) add('substr(t.date,1,7) = ?', f.month);
+  if (f.from) add('t.date >= ?', f.from);
+  if (f.to) add('t.date <= ?', f.to);
+  if (f.type) add('t.type = ?', f.type);
+  if (f.accountId) add('(t.account_id = ? OR t.to_account_id = ?)', f.accountId, f.accountId);
+  if (f.categoryId) add('(t.category_id = ? OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?))', f.categoryId, f.categoryId);
+  if (f.search) {
+    // Merchant, note, amount, category (and its parent, so "Transport" finds Petrol), account names.
+    where.push(`(t.merchant LIKE ? OR t.note LIKE ? OR CAST(t.amount/100.0 AS TEXT) LIKE ?
+      OR t.category_id IN (SELECT c.id FROM categories c LEFT JOIN categories pc ON pc.id = c.parent_id WHERE c.name LIKE ? OR pc.name LIKE ?)
+      OR t.account_id IN (SELECT id FROM accounts WHERE name LIKE ?)
+      OR t.to_account_id IN (SELECT id FROM accounts WHERE name LIKE ?))`);
+    const q = `%${f.search.trim()}%`;
+    p.push(q, q, q, q, q, q, q);
+  }
+  return db.getAllAsync<Txn>(
+    `SELECT t.* FROM transactions t WHERE ${where.join(' AND ')} ORDER BY t.date DESC, COALESCE(t.time,'') DESC, t.created_at DESC
+     ${f.limit ? `LIMIT ${Math.floor(f.limit)}` : ''}`,
+    p,
+  );
+}
+export function getTransaction(db: SQLiteDatabase, id: string) {
+  return db.getFirstAsync<Txn>('SELECT * FROM transactions WHERE id = ?', [id]);
+}
+export async function saveTransaction(db: SQLiteDatabase, x: Omit<Txn, 'id' | 'merchant_key' | 'currency' | 'source' | 'receipt_id'> & Partial<Txn>) {
+  const t = now();
+  const id = x.id ?? uid();
+  const key = merchantKey(x.merchant);
+  await db.runAsync(
+    `INSERT INTO transactions (id,type,amount,currency,account_id,to_account_id,category_id,date,time,merchant,merchant_key,note,source,receipt_id,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET type=excluded.type,amount=excluded.amount,account_id=excluded.account_id,to_account_id=excluded.to_account_id,
+       category_id=excluded.category_id,date=excluded.date,time=excluded.time,merchant=excluded.merchant,merchant_key=excluded.merchant_key,
+       note=excluded.note,updated_at=excluded.updated_at`,
+    [
+      id, x.type, Math.abs(Math.round(x.amount)), x.currency ?? 'MYR', x.account_id, x.type === 'transfer' ? x.to_account_id : null,
+      x.type === 'transfer' ? null : x.category_id, x.date, x.time ?? null, x.merchant ?? '', key, x.note ?? null,
+      x.source ?? 'manual', x.receipt_id ?? null, t, t,
+    ],
+  );
+  if (x.type !== 'transfer' && x.category_id && key) await learnMerchant(db, key, x.category_id);
+  return id;
+}
+/** v2: trip tag and original currency (set after saveTransaction, which keeps its v1 columns). */
+export async function setTxnTrip(db: SQLiteDatabase, id: string, x: { trip_id: string | null; orig_amount: number | null; orig_currency: string | null; fx_rate: number | null }) {
+  await db.runAsync('UPDATE transactions SET trip_id = ?, orig_amount = ?, orig_currency = ?, fx_rate = ?, updated_at = ? WHERE id = ?', [
+    x.trip_id, x.orig_amount, x.orig_currency, x.fx_rate, now(), id,
+  ]);
+}
+export async function deleteTransaction(db: SQLiteDatabase, id: string) {
+  const t = now();
+  await db.runAsync('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, id]);
+}
+
+/**
+ * Balance correction: a signed 'adjust' row (not spending or income) so the account's balance becomes the new value today.
+ * saveTransaction stores amounts unsigned, so this writes its own row. Returns null when nothing changes.
+ */
+export async function addAdjustment(db: SQLiteDatabase, accountId: string, delta: number, date: string): Promise<string | null> {
+  const amount = Math.round(delta);
+  if (!amount) return null;
+  const t = now();
+  const id = uid();
+  await db.runAsync(
+    `INSERT INTO transactions (id,type,amount,currency,account_id,to_account_id,category_id,date,time,merchant,merchant_key,note,source,receipt_id,created_at,updated_at)
+     VALUES (?,'adjust',?,'MYR',?,NULL,NULL,?,NULL,'Balance adjustment','',NULL,'manual',NULL,?,?)`,
+    [id, amount, accountId, date, t, t],
+  );
+  return id;
+}
+
+/** Daily ledger balance for one account over the last `days` days (oldest first), for the card sparkline. */
+export async function accountSeries(db: SQLiteDatabase, accountId: string, days = 30, end: string = new Date().toISOString().slice(0, 10)): Promise<number[]> {
+  const acc = await getAccount(db, accountId);
+  if (!acc) return [];
+  if (acc.type === 'asset') {
+    const rows = await balanceEntries(db, accountId);
+    return rows.slice(0, days).reverse().map((r) => r.value);
+  }
+  const [cur] = await db.getAllAsync<{ bal: number }>(`SELECT bal FROM (${balanceSql(false)}) WHERE id = ?`, [accountId]);
+  const start = new Date(new Date(end + 'T00:00:00Z').getTime() - (days - 1) * 86400000).toISOString().slice(0, 10);
+  // Net movement per day, walked back from today's balance.
+  const flows = await db.getAllAsync<{ date: string; d: number }>(
+    `SELECT date, SUM(CASE WHEN type IN ('income','settle') THEN amount WHEN type IN ('expense','transfer','lend') THEN -amount WHEN type='adjust' THEN amount ELSE 0 END) AS d
+       FROM transactions WHERE account_id = ? AND deleted_at IS NULL AND date > ? GROUP BY date
+     UNION ALL
+     SELECT date, SUM(amount) AS d FROM transactions WHERE to_account_id = ? AND type='transfer' AND deleted_at IS NULL AND date > ? GROUP BY date`,
+    [accountId, start, accountId, start],
+  );
+  const byDay = new Map<string, number>();
+  for (const f of flows) byDay.set(f.date, (byDay.get(f.date) ?? 0) + f.d);
+  let bal = cur?.bal ?? acc.opening_balance;
+  // Future-dated rows are in the current balance but not in "today".
+  for (const [d, v] of byDay) if (d > end) bal -= v;
+  const out: number[] = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date(new Date(end + 'T00:00:00Z').getTime() - i * 86400000).toISOString().slice(0, 10);
+    out.push(bal);
+    bal -= byDay.get(d) ?? 0;
+  }
+  return out.reverse();
+}
+
+/** Bulk edit: set the same category, account or date on many transactions in one go. */
+export async function bulkUpdateTransactions(db: SQLiteDatabase, ids: string[], patch: { category_id?: string; account_id?: string; date?: string }) {
+  const cols = Object.entries(patch).filter(([, v]) => v !== undefined);
+  if (!ids.length || !cols.length) return;
+  const t = now();
+  const set = [...cols.map(([k]) => `${k} = ?`), 'updated_at = ?'].join(', ');
+  await db.withTransactionAsync(async () => {
+    for (const id of ids) await db.runAsync(`UPDATE transactions SET ${set} WHERE id = ? AND deleted_at IS NULL`, [...cols.map(([, v]) => v as string), t, id]);
+  });
+}
+
+/** Soft-delete many transactions (they can be restored with restoreTransactions). */
+export async function deleteTransactions(db: SQLiteDatabase, ids: string[]) {
+  const t = now();
+  await db.withTransactionAsync(async () => {
+    for (const id of ids) await db.runAsync('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, id]);
+  });
+}
+
+/** Undo for deleteTransactions. */
+export async function restoreTransactions(db: SQLiteDatabase, ids: string[]) {
+  const t = now();
+  await db.withTransactionAsync(async () => {
+    for (const id of ids) await db.runAsync('UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ?', [t, id]);
+  });
+}
+
+/** Income and expense between two dates, inclusive ("YYYY-MM-DD"). */
+export async function periodTotals(db: SQLiteDatabase, from: string, to: string) {
+  const r = await db.getFirstAsync<{ income: number | null; expense: number | null }>(
+    `SELECT SUM(CASE WHEN type='income' THEN amount END) AS income, SUM(CASE WHEN type='expense' THEN amount END) AS expense
+     FROM transactions WHERE deleted_at IS NULL AND date BETWEEN ? AND ?`,
+    [from, to],
+  );
+  return { income: r?.income ?? 0, expense: r?.expense ?? 0 };
+}
+export function monthTotals(db: SQLiteDatabase, month: string) {
+  return periodTotals(db, `${month}-01`, `${month}-31`);
+}
+
+/** Spend per top-level category between two dates, inclusive (children roll up into their parent). */
+export function categorySpendBetween(db: SQLiteDatabase, from: string, to: string, kind: 'expense' | 'income' = 'expense') {
+  return db.getAllAsync<{ category_id: string | null; total: number }>(
+    `SELECT COALESCE(c.parent_id, t.category_id) AS category_id, SUM(t.amount) AS total
+     FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+     WHERE t.deleted_at IS NULL AND t.type = ? AND t.date BETWEEN ? AND ?
+     GROUP BY COALESCE(c.parent_id, t.category_id) ORDER BY total DESC`,
+    [kind, from, to],
+  );
+}
+export function categorySpend(db: SQLiteDatabase, month: string, kind: 'expense' | 'income' = 'expense') {
+  return categorySpendBetween(db, `${month}-01`, `${month}-31`, kind);
+}
+
+export function dailyTotals(db: SQLiteDatabase, month: string) {
+  return db.getAllAsync<{ date: string; income: number; expense: number }>(
+    `SELECT date, COALESCE(SUM(CASE WHEN type='income' THEN amount END),0) AS income,
+            COALESCE(SUM(CASE WHEN type='expense' THEN amount END),0) AS expense
+     FROM transactions WHERE deleted_at IS NULL AND substr(date,1,7) = ? GROUP BY date`,
+    [month],
+  );
+}
+
+// ---------- merchant memory ----------
+export async function learnMerchant(db: SQLiteDatabase, key: string, categoryId: string) {
+  await db.runAsync(
+    `INSERT INTO merchant_memory (merchant_key, category_id, hits, updated_at) VALUES (?,?,1,?)
+     ON CONFLICT(merchant_key) DO UPDATE SET
+       hits = CASE WHEN category_id = excluded.category_id THEN hits + 1 ELSE 1 END,
+       category_id = excluded.category_id, updated_at = excluded.updated_at`,
+    [key, categoryId, now()],
+  );
+}
+export async function merchantMemory(db: SQLiteDatabase): Promise<Map<string, string>> {
+  const rows = await db.getAllAsync<{ merchant_key: string; category_id: string }>('SELECT merchant_key, category_id FROM merchant_memory');
+  return new Map(rows.map((r) => [r.merchant_key, r.category_id]));
+}
+export function recentMerchants(db: SQLiteDatabase, prefix: string, limit = 5) {
+  return db.getAllAsync<{ merchant: string; category_id: string | null; n: number }>(
+    `SELECT merchant, category_id, COUNT(*) AS n FROM transactions
+     WHERE deleted_at IS NULL AND merchant <> '' AND merchant LIKE ? GROUP BY merchant_key ORDER BY n DESC, MAX(date) DESC LIMIT ?`,
+    [`${prefix}%`, limit],
+  );
+}
+
+// ---------- budgets ----------
+export function listBudgets(db: SQLiteDatabase) {
+  return db.getAllAsync<{ category_id: string; amount: number }>('SELECT category_id, amount FROM budgets WHERE deleted_at IS NULL');
+}
+export async function setBudget(db: SQLiteDatabase, categoryId: string, amount: number | null) {
+  const t = now();
+  if (!amount) {
+    await db.runAsync('UPDATE budgets SET deleted_at = ?, updated_at = ? WHERE category_id = ?', [t, t, categoryId]);
+    return;
+  }
+  await db.runAsync(
+    `INSERT INTO budgets (category_id, amount, created_at, updated_at) VALUES (?,?,?,?)
+     ON CONFLICT(category_id) DO UPDATE SET amount=excluded.amount, updated_at=excluded.updated_at, deleted_at=NULL`,
+    [categoryId, amount, t, t],
+  );
+}
+
+// ---------- receipts & review queue ----------
+export async function saveReceipt(
+  db: SQLiteDatabase,
+  r: { imageUri: string | null; raw: unknown; merchant: string | null; subtotal: number | null; service: number | null; tax: number | null; discount: number | null; total: number | null; items: { name: string; qty: number; amount: number }[] },
+) {
+  const t = now();
+  const id = uid();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO receipts (id,image_uri,raw_json,merchant,subtotal,service_charge,tax,discount,total,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, r.imageUri, JSON.stringify(r.raw), r.merchant, r.subtotal, r.service, r.tax, r.discount, r.total, t, t],
+    );
+    let i = 0;
+    for (const it of r.items) {
+      await db.runAsync(
+        `INSERT INTO receipt_items (id,receipt_id,name,qty,amount,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
+        [uid(), id, it.name, it.qty, it.amount, i++, t, t],
+      );
+    }
+  });
+  return id;
+}
+export function receiptItems(db: SQLiteDatabase, receiptId: string) {
+  return db.getAllAsync<{ id: string; name: string; qty: number; amount: number }>(
+    'SELECT id, name, qty, amount FROM receipt_items WHERE receipt_id = ? AND deleted_at IS NULL ORDER BY sort_order',
+    [receiptId],
+  );
+}
+export function getReceipt(db: SQLiteDatabase, id: string) {
+  return db.getFirstAsync<{ id: string; image_uri: string | null; subtotal: number | null; service_charge: number | null; tax: number | null; discount: number | null; total: number | null }>(
+    'SELECT * FROM receipts WHERE id = ?',
+    [id],
+  );
+}
+
+export async function addSuggestions(
+  db: SQLiteDatabase,
+  source: string,
+  drafts: { payload: SuggestionPayload; duplicateOf: string | null }[],
+  imageUri: string | null,
+) {
+  const t = now();
+  const batch = uid();
+  await db.withTransactionAsync(async () => {
+    for (const d of drafts) {
+      await db.runAsync(
+        `INSERT INTO suggested_txns (id,batch_id,source,payload,status,duplicate_of,image_uri,created_at,updated_at) VALUES (?,?,?,?, 'pending', ?,?,?,?)`,
+        [uid(), batch, source, JSON.stringify(d.payload), d.duplicateOf, imageUri, t, t],
+      );
+    }
+  });
+  if (drafts.length) notifyDataChanged();
+  return batch;
+}
+export async function listSuggestions(db: SQLiteDatabase, status: 'pending' = 'pending'): Promise<Suggestion[]> {
+  const rows = await db.getAllAsync<Omit<Suggestion, 'payload'> & { payload: string }>(
+    'SELECT * FROM suggested_txns WHERE status = ? AND deleted_at IS NULL ORDER BY created_at DESC',
+    [status],
+  );
+  return rows.map((r) => ({ ...r, payload: JSON.parse(r.payload) as SuggestionPayload }));
+}
+export async function pendingCount(db: SQLiteDatabase) {
+  const r = await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM suggested_txns WHERE status='pending' AND deleted_at IS NULL");
+  return r?.n ?? 0;
+}
+export async function updateSuggestion(db: SQLiteDatabase, id: string, payload: SuggestionPayload) {
+  await db.runAsync('UPDATE suggested_txns SET payload = ?, updated_at = ? WHERE id = ?', [JSON.stringify(payload), now(), id]);
+}
+export async function setSuggestionStatus(db: SQLiteDatabase, id: string, status: 'saved' | 'dismissed') {
+  await db.runAsync('UPDATE suggested_txns SET status = ?, updated_at = ? WHERE id = ?', [status, now(), id]);
+}
+export async function confirmSuggestion(db: SQLiteDatabase, s: Suggestion, accountId: string) {
+  const p = s.payload;
+  await saveTransaction(db, {
+    type: p.transfer ? 'transfer' : p.type,
+    amount: p.amount,
+    account_id: p.transfer ? p.transfer.from : p.accountId ?? accountId,
+    to_account_id: p.transfer ? p.transfer.to : null,
+    category_id: p.transfer ? null : p.categoryId,
+    date: p.date,
+    time: p.time,
+    merchant: p.merchant,
+    note: p.note,
+    source: s.source,
+    receipt_id: p.receiptId ?? null,
+  });
+  await setSuggestionStatus(db, s.id, 'saved');
+}
+
+// ---------- holdings ----------
+export function listHoldings(db: SQLiteDatabase) {
+  return db.getAllAsync<Holding>('SELECT * FROM holdings WHERE deleted_at IS NULL ORDER BY created_at');
+}
+export function getHolding(db: SQLiteDatabase, id: string) {
+  return db.getFirstAsync<Holding>('SELECT * FROM holdings WHERE id = ?', [id]);
+}
+export async function saveHolding(db: SQLiteDatabase, h: Omit<Holding, 'id'> & { id?: string }) {
+  const t = now();
+  const id = h.id ?? uid();
+  await db.runAsync(
+    `INSERT INTO holdings (id,account_id,asset_class,symbol,name,exchange,quote_currency,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id,name=excluded.name,updated_at=excluded.updated_at`,
+    [id, h.account_id, h.asset_class, h.symbol, h.name, h.exchange, h.quote_currency, t, t],
+  );
+  return id;
+}
+export async function deleteHolding(db: SQLiteDatabase, id: string) {
+  const t = now();
+  await db.runAsync('UPDATE holdings SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, id]);
+  await db.runAsync('UPDATE holding_trades SET deleted_at = ?, updated_at = ? WHERE holding_id = ?', [t, t, id]);
+}
+export function listTrades(db: SQLiteDatabase, holdingId?: string) {
+  return db.getAllAsync<Trade>(
+    `SELECT * FROM holding_trades WHERE deleted_at IS NULL ${holdingId ? 'AND holding_id = ?' : ''} ORDER BY trade_date DESC, created_at DESC`,
+    holdingId ? [holdingId] : [],
+  );
+}
+
+/**
+ * Record a trade. If `fundingAccountId` is set on a buy, money moves from that account into the
+ * investment account as a transfer, so net worth is unchanged and nothing counts as spending.
+ * Sells / dividends with `fundingAccountId` move the proceeds back out the same way.
+ */
+export async function addTrade(
+  db: SQLiteDatabase,
+  holding: Holding,
+  tr: Omit<Trade, 'id' | 'holding_id' | 'transfer_txn_id' | 'created_at'>,
+  fundingAccountId: string | null,
+  label: string,
+) {
+  const t = now();
+  const id = uid();
+  await db.withTransactionAsync(async () => {
+    let transferId: string | null = null;
+    if (fundingAccountId && tr.kind !== 'opening') {
+      const gross = tr.kind === 'dividend' ? tr.price - tr.fee : tr.kind === 'buy' ? tr.qty * tr.price + tr.fee : tr.qty * tr.price - tr.fee;
+      const amount = Math.round(gross * tr.fx_rate * 100);
+      const out = tr.kind === 'buy';
+      transferId = await saveTransaction(db, {
+        type: 'transfer',
+        amount,
+        account_id: out ? fundingAccountId : holding.account_id,
+        to_account_id: out ? holding.account_id : fundingAccountId,
+        category_id: null,
+        date: tr.trade_date,
+        time: null,
+        merchant: `${tr.kind === 'buy' ? 'Buy' : tr.kind === 'sell' ? 'Sell' : 'Dividend'} ${label}`,
+        note: null,
+        source: 'investment',
+      });
+    }
+    await db.runAsync(
+      `INSERT INTO holding_trades (id,holding_id,kind,qty,price,fee,fx_rate,trade_date,transfer_txn_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, holding.id, tr.kind, tr.qty, tr.price, tr.fee, tr.fx_rate, tr.trade_date, transferId, t, t],
+    );
+  });
+  return id;
+}
+export async function deleteTrade(db: SQLiteDatabase, trade: Trade) {
+  const t = now();
+  await db.runAsync('UPDATE holding_trades SET deleted_at = ?, updated_at = ? WHERE id = ?', [t, t, trade.id]);
+  if (trade.transfer_txn_id) await deleteTransaction(db, trade.transfer_txn_id);
+}
+
+// ---------- manual asset values ----------
+export async function addBalanceEntry(db: SQLiteDatabase, accountId: string, value: number, asOf: string) {
+  const t = now();
+  await db.runAsync(
+    `INSERT INTO balance_entries (id,account_id,value,as_of,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
+    [uid(), accountId, value, asOf, t, t],
+  );
+}
+export function balanceEntries(db: SQLiteDatabase, accountId: string) {
+  return db.getAllAsync<{ id: string; value: number; as_of: string }>(
+    'SELECT id, value, as_of FROM balance_entries WHERE account_id = ? AND deleted_at IS NULL ORDER BY as_of DESC, created_at DESC',
+    [accountId],
+  );
+}
+export async function latestBalanceEntries(db: SQLiteDatabase): Promise<Map<string, { value: number; as_of: string }>> {
+  const rows = await db.getAllAsync<{ account_id: string; value: number; as_of: string }>(
+    `SELECT b.account_id, b.value, b.as_of FROM balance_entries b
+     WHERE b.deleted_at IS NULL AND b.id = (SELECT b2.id FROM balance_entries b2 WHERE b2.account_id = b.account_id AND b2.deleted_at IS NULL
+                                           ORDER BY b2.as_of DESC, b2.created_at DESC LIMIT 1)`,
+  );
+  return new Map(rows.map((r) => [r.account_id, { value: r.value, as_of: r.as_of }]));
+}
+
+// ---------- prices / fx ----------
+export async function cachedPrices(db: SQLiteDatabase): Promise<Map<string, PriceRow>> {
+  const rows = await db.getAllAsync<PriceRow>('SELECT * FROM price_cache');
+  return new Map(rows.map((r) => [r.symbol, r]));
+}
+export async function upsertPrice(db: SQLiteDatabase, p: PriceRow) {
+  await db.runAsync('INSERT OR REPLACE INTO price_cache (symbol,price,currency,price_myr,change_pct,as_of) VALUES (?,?,?,?,?,?)', [
+    p.symbol, p.price, p.currency, p.price_myr, p.change_pct, p.as_of,
+  ]);
+}
+export async function cachedFx(db: SQLiteDatabase): Promise<Map<string, { rate_myr: number; as_of: string }>> {
+  const rows = await db.getAllAsync<{ code: string; rate_myr: number; as_of: string }>('SELECT * FROM fx_cache');
+  return new Map(rows.map((r) => [r.code, r]));
+}
+export async function upsertFx(db: SQLiteDatabase, code: string, rate: number) {
+  await db.runAsync('INSERT OR REPLACE INTO fx_cache (code, rate_myr, as_of) VALUES (?,?,?)', [code, rate, now()]);
+}
+
+// ---------- snapshots ----------
+export async function upsertSnapshot(db: SQLiteDatabase, s: { date: string; assets: number; liabilities: number; net: number; byClass: Record<string, number> }) {
+  await db.runAsync(
+    'INSERT OR REPLACE INTO net_worth_snapshots (date,assets,liabilities,net,by_class,created_at) VALUES (?,?,?,?,?,?)',
+    [s.date, s.assets, s.liabilities, s.net, JSON.stringify(s.byClass), now()],
+  );
+}
+export function listSnapshots(db: SQLiteDatabase, from?: string) {
+  return db.getAllAsync<{ date: string; assets: number; liabilities: number; net: number }>(
+    `SELECT date, assets, liabilities, net FROM net_worth_snapshots ${from ? 'WHERE date >= ?' : ''} ORDER BY date`,
+    from ? [from] : [],
+  );
+}
+
+// ---------- debts (splits) ----------
+/** What is still open: owed to me, and what I owe. Cents, both positive. */
+export async function openDebtTotals(db: SQLiteDatabase): Promise<{ owedToMe: number; iOwe: number }> {
+  const r = await db.getFirstAsync<{ owed: number | null; owe: number | null }>(
+    `SELECT SUM(CASE WHEN direction='owed_to_me' THEN amount - settled_amount END) AS owed,
+            SUM(CASE WHEN direction='i_owe' THEN amount - settled_amount END) AS owe
+     FROM debts WHERE deleted_at IS NULL AND status = 'open'`,
+  );
+  return { owedToMe: Math.max(0, r?.owed ?? 0), iOwe: Math.max(0, r?.owe ?? 0) };
+}
+
+// ---------- backup ----------
+export const BACKUP_TABLES = [
+  'settings', 'accounts', 'categories', 'transactions', 'receipts', 'receipt_items', 'suggested_txns', 'merchant_memory',
+  'budgets', 'holdings', 'holding_trades', 'balance_entries', 'price_cache', 'fx_cache', 'net_worth_snapshots',
+  // v2 (schema 3). scan_jobs and notif_log are working queues, not records, so they stay out of backups.
+  'people', 'splits', 'split_shares', 'debts', 'trips', 'goals', 'goal_entries', 'notif_apps',
+  // schema 4
+  'recurring',
+] as const;
+
+export const LOCAL_DATA_TABLES = [...BACKUP_TABLES, 'notif_log', 'scan_jobs'] as const;
+
+export async function clearUserRecords(db: SQLiteDatabase) {
+  await db.withTransactionAsync(async () => {
+    await db.execAsync(LOCAL_DATA_TABLES.map((table) => `DELETE FROM ${table};`).join('\n'));
+    await seedDefaultCategories(db);
+  });
+}

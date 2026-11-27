@@ -1,0 +1,64 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Only for "Send a test notification" (Android 13+ asks the user first). -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+  <!-- Android 11+ hides other apps unless they are named here. Without this, bank / e-wallet apps look
+       "not installed" and their names can't be shown. Same idea as Money2Time's list. -->
+  <queries>
+    <package android:name="my.rytbank.app" />
+    <package android:name="my.com.tngdigital.ewallet" />
+    <package android:name="com.maybank2u.life" />
+    <package android:name="com.maybank2u.m2umobile" />
+    <package android:name="com.cimb.cimbocto" />
+    <package android:name="com.cimbmalaysia" />
+    <package android:name="my.com.gxbank.app" />
+    <package android:name="com.gxbank.app" />
+    <package android:name="my.com.myboost" />
+    <package android:name="com.rhbgroup.rhbmobilebanking" />
+    <package android:name="com.ambank.ambankonline" />
+    <package android:name="com.bsn.mybsn" />
+    <package android:name="com.pbb.mypb" />
+    <package android:name="com.hongleong.hlb.connect" />
+    <package android:name="com.hlb.connect" />
+    <package android:name="my.com.hongleongconnect.mobileconnect" />
+    <package android:name="com.ocbc.mobile" />
+    <package android:name="com.uob.mightymy" />
+    <package android:name="com.sc.mobilebanking.my" />
+    <package android:name="com.alliancebank.allianceonline" />
+    <package android:name="com.affinbank.affinalways" />
+    <package android:name="com.bankislam.go" />
+    <package android:name="com.bankrakyat.irakyat" />
+    <package android:name="com.aeonbank.my" />
+    <package android:name="com.personal.adb" />
+    <package android:name="my.boostbank.app" />
+    <package android:name="co.myboostbank.boostberhad" />
+    <package android:name="com.tpaay.bigpay" />
+    <package android:name="com.shopee.my" />
+    <package android:name="com.grabtaxi.passenger" />
+    <package android:name="com.setel.mobile" />
+    <package android:name="com.google.android.apps.walletnfcrel" />
+    <package android:name="com.samsung.android.spay" />
+  </queries>
+
+  <application>
+    <!-- Reads payment notifications from the bank / e-wallet apps the user picks (Settings → Bank notifications).
+         Android only binds it after the user turns on "Notification access" for PocketDuck. -->
+    <service
+      android:name="expo.modules.notificationcapture.CaptureService"
+      android:label="PocketDuck bank notifications"
+      android:exported="true"
+      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+      <!-- Android 12+: include quiet (silent) bank alerts; skip ongoing ones (music, maps, downloads), which are
+           ignored anyway and only wake PocketDuck up. Same as Money2Time. -->
+      <meta-data
+        android:name="android.service.notification.default_filter_types"
+        android:value="conversations|alerting|silent" />
+      <meta-data
+        android:name="android.service.notification.disabled_filter_types"
+        android:value="ongoing" />
+    </service>
+  </application>
+</manifest>

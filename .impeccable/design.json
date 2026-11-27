@@ -1,0 +1,20 @@
+{
+  "narrative": {
+    "overview": "Keep the interface calm and precise. Group information by task, give amounts and status clear priority, and use short labels and direct feedback.",
+    "rules": [
+      {
+        "name": "Touch targets",
+        "section": "layout",
+        "body": "Give interactive elements a 48 × 48 dp minimum target and label icon-only controls."
+      },
+      {
+        "name": "Contrast",
+        "section": "colors",
+        "body": "Target 4.5:1 for text and 3:1 for essential icons against the adjacent surface."
+      }
+    ]
+  },
+  "generatedAt": "2026-11-24T09:42:23.4035550+00:00",
+  "title": "Design System: MoneyRecord",
+  "schemaVersion": 2
+}
