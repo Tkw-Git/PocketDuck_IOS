@@ -75,7 +75,7 @@ export async function enqueue(
       // Distinct, ordered timestamps keep the images in the order they were shared.
       const t = new Date(base + i).toISOString();
       const id = repo.uid();
-      // Screenshots picked on the Scan screen are transaction lists: read them with AI straight away.
+      // Read with AI straight away instead of asking first (the user already chose AI).
       if (opts.forceAi) forced.add(id);
       await db.runAsync(
         'INSERT INTO scan_jobs (id,batch_id,image_uri,width,height,source,step,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',

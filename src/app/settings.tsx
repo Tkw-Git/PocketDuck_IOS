@@ -12,6 +12,7 @@ import { resetTheme, useThemeMode } from '../ui/ThemeRoot';
 import { SecurityCard } from '../ui/SecurityCard';
 import { deleteAllData } from '../services/resetData';
 import { resetAmountsVisibility } from '../ui/privacy';
+import { AiUsageCard } from '../ui/AiUsageCard';
 
 /** What the AI card says for each provider. */
 const PROVIDER_INFO: Record<AiProvider, { about: string; keyUrl: string; keyLink: string; model: string }> = {
@@ -48,6 +49,8 @@ export default function Settings() {
   const [worker, setWorker] = useState('');
   const [shareMode, setShareMode] = useState<ShareMode>('button');
   const [autoAdd, setAutoAdd] = useState(true);
+  const [autoSwitch, setAutoSwitch] = useState(true);
+  const [usageTick, setUsageTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const keyName = keyNameFor(provider);
   const info = PROVIDER_INFO[provider];
@@ -60,6 +63,7 @@ export default function Settings() {
       setProvider(c.provider);
       setShareMode(c.shareMode);
       setAutoAdd(c.autoAdd);
+      setAutoSwitch((await repo.getSetting(db, 'ai_auto_switch')) !== '0');
       const [gm, dm, qm, url] = await Promise.all([
         repo.getSetting(db, 'ai_model'),
         repo.getSetting(db, 'deepseek_model'),
@@ -96,11 +100,13 @@ export default function Settings() {
     await repo.setSetting(db, 'groq_model', groqModel.trim() || null);
     await repo.setSetting(db, 'share_mode', shareMode);
     await repo.setSetting(db, 'auto_add_when_sure', autoAdd ? '1' : '0');
+    await repo.setSetting(db, 'ai_auto_switch', autoSwitch ? '1' : '0');
     if (key.trim()) {
       try {
         await SecureStore.setItemAsync(keyName, key.trim());
         setSaved((s) => ({ ...s, [keyName]: true }));
         setKey('');
+        setUsageTick((n) => n + 1);
       } catch {
         return Alert.alert('Key', 'Secure storage is not available on this device.');
       }
@@ -115,6 +121,7 @@ export default function Settings() {
       // nothing stored
     }
     setSaved((s) => ({ ...s, [keyName]: false }));
+    setUsageTick((n) => n + 1);
   };
 
   const toggle = (label: string, value: boolean, onChange: (v: boolean) => void, hint: string) => (
@@ -199,6 +206,17 @@ export default function Settings() {
 
       <SecurityCard />
 
+      <Title>Split bills</Title>
+      <Card style={{ paddingVertical: space.xs }}>
+        <ListRow
+          icon="qr-code"
+          title="Payment QR"
+          subtitle="Friends scan it on your shared bills"
+          right={<Icon name="chevron-forward" size={18} color={colors.faint} />}
+          onPress={() => router.push('/payment-qr')}
+        />
+      </Card>
+
       {/* iOS does not let apps read other apps' notifications, so this is Android-only. */}
       {Platform.OS === 'android' && (
         <>
@@ -229,7 +247,7 @@ export default function Settings() {
         />
         <Muted style={{ marginBottom: space.md }}>
           {shareMode === 'button'
-            ? 'Receipts are read on this phone for free. Tap "Scan with AI" only when you want items, SST or a screenshot list.'
+            ? "Receipts and screenshots are read on this phone for free. When the phone can't read one (like a screenshot list), you're asked before AI is used. Tap \"Scan with AI\" any time for items or SST."
             : shareMode === 'always'
               ? 'AI reads every receipt after the phone does. Uses your AI credit on every scan.'
               : 'Free only: receipts are read on this phone, AI is never used. Screenshots with many rows need AI.'}
@@ -263,7 +281,13 @@ export default function Settings() {
         />
         <Field label="Model (optional)" value={model} onChangeText={setModel} autoCapitalize="none" autoCorrect={false} placeholder={info.model} />
         {saved[keyName] ? <Button title="Remove saved key" kind="ghost" onPress={clearKey} /> : null}
+        {toggle('Switch AI when one hits its limit', autoSwitch, setAutoSwitch, 'Tries your other saved keys (free Groq and Gemini first) instead of stopping the scan.')}
         <Button title="Save" icon="checkmark" onPress={saveAi} />
+      </Card>
+
+      <Title>AI use today</Title>
+      <Card>
+        <AiUsageCard refresh={usageTick} autoSwitch={autoSwitch} />
       </Card>
 
       <Title>Live prices</Title>

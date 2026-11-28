@@ -16,8 +16,12 @@ describe('planJob (what happens to one shared image)', () => {
   it('never auto-adds a bill that looks already saved', () => {
     expect(planJob(facts({ sure: true, duplicate: true }), set())).toEqual({ kind: 'duplicate' });
   });
-  it('uses AI for lists, Always AI, Try AI, and builds without on-phone reading — only when AI is set up', () => {
-    expect(planJob(facts({ looksLikeList: true, hasBill: false }), set({ aiReady: true }))).toEqual({ kind: 'ai' });
+  it('asks before using AI on a list or an unreadable image: it fails until the user taps Try AI', () => {
+    expect(planJob(facts({ looksLikeList: true, hasBill: false }), set({ aiReady: true }))).toEqual({ kind: 'fail', reason: 'A list of transactions needs AI' });
+    expect(planJob(facts({ hasBill: false }), set({ aiReady: true }))).toEqual({ kind: 'fail', reason: "Couldn't find a total" });
+    expect(planJob(facts({ looksLikeList: true, hasBill: false }), set({ aiReady: true, forceAi: true }))).toEqual({ kind: 'ai' });
+  });
+  it('uses AI for Always AI, Try AI, and builds without on-phone reading — only when AI is set up', () => {
     expect(planJob(facts({ sure: true }), set({ aiReady: true, alwaysAi: true }))).toEqual({ kind: 'ai' });
     expect(planJob(facts({ hasBill: false }), set({ aiReady: true, forceAi: true }))).toEqual({ kind: 'ai' });
     expect(planJob(facts({ ocr: false, hasText: false, hasBill: false }), set({ aiReady: true }))).toEqual({ kind: 'ai' });

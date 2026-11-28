@@ -9,6 +9,7 @@ import { formatMoney } from '../lib/money';
 import { parseISODate } from '../lib/dates';
 import { MASK, useAmountsHidden } from './privacy';
 import { formatForeign } from '../lib/trips';
+import { formatCurrency, isForeign } from '../lib/currency';
 import { colors, radius, space, themedSheet } from './theme';
 import { cardColor } from '../lib/banks';
 
@@ -64,11 +65,25 @@ export function TxnRow({
   const catLine = neutralLabel ?? cat?.name ?? 'Uncategorised';
   const tint = isTransfer ? colors.transfer : cat?.color || colors.faint;
   const color = t.type === 'income' ? colors.income : isTransfer ? colors.text : colors.expense;
-  const sign = t.type === 'income' || (t.type === 'adjust' && t.amount > 0) ? '+' : t.type === 'expense' || (t.type === 'adjust' && t.amount < 0) ? '−' : '';
-  const amount = hidden ? MASK : `${sign}${formatMoney(t.amount).replace('-', '')}`;
+  // A record on an account held in another currency (Cash CNY) shows that currency first, its RM value after.
+  const own = !!t.orig_currency && t.orig_amount != null && isForeign(t.currency) && t.currency === t.orig_currency;
+  const adjustBy = t.type === 'adjust' ? (own ? t.orig_amount! : t.amount) : 0;
+  const sign = t.type === 'income' || adjustBy > 0 ? '+' : t.type === 'expense' || adjustBy < 0 ? '−' : '';
+  const main = own ? formatCurrency(Math.abs(t.orig_amount!), t.orig_currency!) : formatMoney(Math.abs(t.amount));
+  const amount = hidden ? MASK : `${sign}${main}`;
   // Don't repeat the category when it is already the title (no merchant).
-  const foreign = t.orig_currency && t.orig_amount != null && !hidden ? formatForeign(t.orig_amount, t.orig_currency) : null;
-  const sub = [title === catLine ? null : catLine, foreign, showDate ? t.date : null, t.source !== 'manual' ? t.source : null].filter(Boolean).join(' · ');
+  const foreign = hidden
+    ? null
+    : own
+      ? t.amount
+        ? `≈ ${formatMoney(Math.abs(t.amount))}`
+        : null
+      : t.orig_currency && t.orig_amount != null
+        ? formatForeign(t.orig_amount, t.orig_currency)
+        : null;
+  // A transfer into another currency: what arrived (RM 100 → CNY 150.00).
+  const arrived = t.type === 'transfer' && t.to_amount != null && t.to_currency && !hidden ? `→ ${formatCurrency(t.to_amount, t.to_currency)}` : null;
+  const sub = [title === catLine ? null : catLine, foreign, arrived, showDate ? t.date : null, t.source !== 'manual' ? t.source : null].filter(Boolean).join(' · ');
 
   return (
     <Pressable

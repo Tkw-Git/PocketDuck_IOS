@@ -23,6 +23,8 @@ export default function ScanInbox() {
   const router = useRouter();
   const { jobs, loaded, error, reload } = useScanBatch(batch);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const db = useSQLiteContext();
 
   if (!loaded) {
     return (
@@ -49,6 +51,16 @@ export default function ScanInbox() {
   }
 
   const sum = summarise(jobs);
+  // Images the phone couldn't read (lists, no total). Each row has "Try AI"; with several, one button asks for all.
+  const aiLeft = sum.running ? [] : jobs.filter((j) => j.step === 'done' && j.result === 'failed' && j.detail.canAi);
+  const readAllWithAi = async () => {
+    setAsking(true);
+    try {
+      for (const j of aiLeft) await retryWithAi(db, j);
+    } finally {
+      setAsking(false);
+    }
+  };
   return (
     <Screen>
       <View style={st.summary}>
@@ -57,9 +69,17 @@ export default function ScanInbox() {
         </Text>
         <ProgressBar value={sum.progress} label={`Scanning, ${sum.finished} of ${sum.total} images done`} color={sum.failed === sum.total && !sum.running ? colors.danger : colors.primary} />
         <Muted style={{ marginTop: space.sm }}>
-          {sum.running ? 'Read on your phone, one image at a time. You can leave this screen.' : 'Shared images are read on your phone.'}
+          {sum.running ? 'Read on your phone, one image at a time. You can leave this screen.' : 'Images are read on your phone first.'}
         </Muted>
       </View>
+
+      {aiLeft.length > 1 ? (
+        <Card>
+          <Text style={st.askTitle}>{`${aiLeft.length} images couldn't be read on the phone`}</Text>
+          <Muted>Transaction lists and unclear photos need AI. Read them with AI?</Muted>
+          <Button title={`Read ${aiLeft.length} with AI`} icon="sparkles" onPress={readAllWithAi} loading={asking} style={{ marginTop: space.md }} />
+        </Card>
+      ) : null}
 
       <Card style={{ paddingVertical: 0, paddingHorizontal: space.md }}>
         {jobs.map((j, i) => (
@@ -173,6 +193,7 @@ const st = themedSheet(() =>
   StyleSheet.create({
     summary: { marginBottom: space.lg },
     headline: { fontSize: 20, fontWeight: '700', color: colors.text, marginBottom: space.md },
+    askTitle: { fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: 4 },
     row: { flexDirection: 'row', gap: space.md, paddingVertical: space.md },
     rowLine: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
     thumbWrap: { width: 56, height: 72, borderRadius: radius.sm, overflow: 'hidden', backgroundColor: colors.segment },

@@ -10,6 +10,7 @@ import type { AccountValue } from '../services/networth';
 import { cardColor, readableOn } from '../lib/banks';
 import { CLASS_LABEL } from '../lib/networth';
 import { formatMoney } from '../lib/money';
+import { formatCurrency, isForeign } from '../lib/currency';
 import { Icon, Money } from './components';
 import { ProviderBadge } from './BankLogo';
 import { useAmountsHidden } from './privacy';
@@ -135,7 +136,10 @@ function AccountCard({ a, label, debt, open: tapped, first, pinned, onPress }: {
   const bg = cardColor(acc);
   const fg = readableOn(bg);
   const shown = debt ? Math.max(0, -a.value) : a.value;
-  const money = hidden ? '••••' : formatMoney(shown);
+  // A foreign account shows its own currency; its RM value goes on the line under the big number.
+  const foreign = isForeign(a.currency);
+  const money = hidden ? '••••' : foreign ? formatCurrency(a.native, a.currency) : formatMoney(shown);
+  const rmLine = foreign && !hidden ? (a.rate ? `≈ ${formatMoney(a.value)} · ` : 'No rate yet · ') : '';
 
   useEffect(() => {
     if (!open) return;
@@ -210,6 +214,7 @@ function AccountCard({ a, label, debt, open: tapped, first, pinned, onPress }: {
               {money}
             </Text>
             <Text style={[st.sub, { color: fg }]}>
+              {rmLine}
               {sub}
               {debt && a.value > 0 ? ' · in credit' : ''}
             </Text>

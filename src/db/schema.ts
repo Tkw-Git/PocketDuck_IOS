@@ -329,7 +329,31 @@ PRAGMA user_version = 6;
 RELEASE notif_accounts;
 `;
 
-export const MIGRATIONS: string[] = [V1, V2, V3, V4, V5, V6];
+// V7: currencies, one per account (like Pip). accounts.currency (always 'MYR' until now) becomes the account's own
+// currency; a foreign account's opening_balance is in its minor units. Its records keep `amount` in RM at the day's
+// rate (every total stays in RM) and the account's own amount in orig_amount / orig_currency (signed for 'adjust').
+// A transfer into an account in another currency stores what arrived in to_amount / to_currency.
+// Existing data is all RM, so nothing is rewritten.
+const V7 = `
+ALTER TABLE transactions ADD COLUMN to_amount INTEGER;      -- minor units of to_currency that arrived (transfers)
+ALTER TABLE transactions ADD COLUMN to_currency TEXT;       -- NULL = same as what left
+UPDATE accounts SET currency = 'MYR' WHERE currency IS NULL OR TRIM(currency) = '' OR type NOT IN ('cash','bank','ewallet');
+UPDATE transactions SET currency = 'MYR' WHERE currency IS NULL OR TRIM(currency) = '';
+`;
+
+// V8: AI reads saved by image fingerprint, so scanning the same image again costs nothing and survives leaving the
+// screen. A cache, not a record: it stays out of backups and is trimmed to the newest 300.
+const V8 = `
+CREATE TABLE IF NOT EXISTS ai_cache (
+  key TEXT PRIMARY KEY NOT NULL,
+  provider TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_cache_created ON ai_cache(created_at);
+`;
+
+export const MIGRATIONS: string[] = [V1, V2, V3, V4, V5, V6, V7, V8];
 
 /**
  * Ledger balance per account: opening + income/settle − expense/transfer-out/lend + transfer-in + adjust (signed).
@@ -343,6 +367,32 @@ export function balanceSql(dated: boolean): string {
         + COALESCE((SELECT SUM(t.amount) FROM transactions t
                     WHERE t.to_account_id = a.id AND t.type='transfer' AND t.deleted_at IS NULL ${dateCond}), 0) AS bal
      FROM accounts a WHERE a.deleted_at IS NULL`;
+}
+
+/**
+ * Own-currency movement of accounts not in RM (schema 7+). `nat`: flows already in the account's currency
+ * (orig_amount on the paying side, to_amount or orig_amount on the receiving side). `rm`: flows saved only in RM
+ * (an older or currency-unaware path), which the caller converts at the cached rate. Opening balance not included.
+ * Pass `asOf` twice when dated.
+ */
+export function nativeBalanceSql(dated: boolean): string {
+  const dateCond = dated ? 'AND t.date <= ?' : '';
+  return `SELECT a.id,
+       COALESCE(SUM(CASE WHEN f.cur = a.currency AND f.nat IS NOT NULL THEN f.sgn * f.nat ELSE 0 END), 0) AS nat,
+       COALESCE(SUM(CASE WHEN f.cur = a.currency AND f.nat IS NOT NULL THEN 0 ELSE f.sgn * f.rm END), 0) AS rm
+     FROM accounts a JOIN (
+       SELECT t.account_id AS acc,
+              CASE WHEN t.type IN ('income','settle','adjust') THEN 1 WHEN t.type IN ('expense','transfer','lend') THEN -1 ELSE 0 END AS sgn,
+              t.amount AS rm, t.orig_amount AS nat, t.orig_currency AS cur
+         FROM transactions t WHERE t.deleted_at IS NULL ${dateCond}
+       UNION ALL
+       SELECT t.to_account_id, 1, t.amount,
+              CASE WHEN t.to_amount IS NOT NULL THEN t.to_amount ELSE t.orig_amount END,
+              CASE WHEN t.to_amount IS NOT NULL THEN t.to_currency ELSE t.orig_currency END
+         FROM transactions t WHERE t.type = 'transfer' AND t.to_account_id IS NOT NULL AND t.deleted_at IS NULL ${dateCond}
+     ) f ON f.acc = a.id
+     WHERE a.deleted_at IS NULL AND a.currency <> 'MYR'
+     GROUP BY a.id`;
 }
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

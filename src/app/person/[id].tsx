@@ -95,6 +95,7 @@ export default function PersonScreen() {
       headline: net > 0 ? `${person.name} owes ${formatMoney(net)}` : `I owe ${person.name} ${formatMoney(-net)}`,
       lines: open.map((d) => ({ name: d.title || 'Shared bill', sub: shortDate(d.date), amount: d.amount - d.settled_amount })),
       footer: net > 0 ? 'Please pay me back when you can. Thank you!' : undefined,
+      payQr: net > 0,
     });
 
   return (

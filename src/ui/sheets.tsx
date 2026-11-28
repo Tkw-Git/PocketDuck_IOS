@@ -39,6 +39,7 @@ export function AccountSheet({ visible, title = 'Account', accounts, value, excl
                   {bankLogo(a) ?? <Icon name={a.icon || 'wallet-outline'} size={18} color={cardColor(a)} />}
                 </View>
                 <Text style={st.rowText}>{a.name}</Text>
+                {a.currency && a.currency !== 'MYR' ? <Text style={st.curTag}>{a.currency}</Text> : null}
                 {on ? <Icon name="checkmark" size={18} color={colors.primary} /> : null}
               </Pressable>
             );
@@ -109,6 +110,7 @@ const st = themedSheet(() =>
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: 10, paddingHorizontal: space.sm, borderRadius: radius.md },
   icon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowText: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
+  curTag: { fontSize: 12, fontWeight: '700', color: colors.sub, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, backgroundColor: colors.segment, marginRight: 6 },
   input: { borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: colors.text, backgroundColor: colors.card },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: space.md },
   chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: colors.line, maxWidth: 220 },

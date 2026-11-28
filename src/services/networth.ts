@@ -5,6 +5,7 @@ import type { Account, Holding, PriceRow } from '../db/repo';
 import { accrueSimple, marketValue, positionFromTrades, showAsLiability, type AssetClass, type Position } from '../lib/networth';
 import { marketFx, marketQuotes } from './market';
 import { today, toISODate } from '../lib/dates';
+import { isForeign, minorToRm, normCode } from '../lib/currency';
 
 export interface HoldingValue {
   holding: Holding;
@@ -19,7 +20,13 @@ export interface HoldingValue {
 
 export interface AccountValue {
   account: Account;
-  value: number; // cents, signed (liabilities negative)
+  value: number; // cents, signed (liabilities negative); a foreign account at today's rate (0 without a rate)
+  /** The account's own currency ('MYR' for most). */
+  currency: string;
+  /** Balance in the account's own minor units (CNY fen, JPY yen); same as value for RM accounts. */
+  native: number;
+  /** RM per 1 unit used for value (1 for RM; null = no rate yet, so value is 0). */
+  rate: number | null;
   cls: AssetClass;
   holdings: HoldingValue[];
   cash: number; // uninvested cash for investment accounts
@@ -37,6 +44,8 @@ export interface NetWorth {
   holdings: HoldingValue[];
   pricesAsOf: string | null;
   unpriced: number; // holdings without a live price
+  /** Account currencies with no exchange rate yet (their accounts count as RM 0 until one is fetched or typed). */
+  noRate: string[];
 }
 
 const emptyClasses = (): Record<AssetClass, number> => ({
@@ -44,14 +53,16 @@ const emptyClasses = (): Record<AssetClass, number> => ({
 });
 
 export async function computeNetWorth(db: SQLiteDatabase, asOf: string = today()): Promise<NetWorth> {
-  const [accounts, balances, holdings, trades, prices, entries] = await Promise.all([
+  const [accounts, balances, holdings, trades, prices, entries, fx] = await Promise.all([
     repo.listAccounts(db),
     repo.accountBalances(db),
     repo.listHoldings(db),
     repo.listTrades(db),
     repo.cachedPrices(db),
     repo.latestBalanceEntries(db),
+    repo.cachedFx(db),
   ]);
+  const noRate = new Set<string>();
 
   const holdingValues: HoldingValue[] = holdings.map((h) => {
     const position = positionFromTrades(
@@ -84,7 +95,12 @@ export async function computeNetWorth(db: SQLiteDatabase, asOf: string = today()
 
   for (const a of accounts) {
     const ledger = balances.get(a.id) ?? a.opening_balance;
-    let value = ledger;
+    // Cash, bank and e-wallet can be held in another currency: its own balance, valued in RM at today's rate.
+    const code = normCode(a.currency);
+    const foreign = isForeign(code) && !['investment', 'asset'].includes(a.type);
+    const rate = foreign ? fx.get(code)?.rate_myr ?? null : 1;
+    if (foreign && !rate) noRate.add(code);
+    let value = foreign ? (rate ? minorToRm(ledger, code, rate) : 0) : ledger;
     let cls: AssetClass = 'cash';
     let cash = 0;
     let hv: HoldingValue[] = [];
@@ -112,7 +128,7 @@ export async function computeNetWorth(db: SQLiteDatabase, asOf: string = today()
       }
     }
 
-    accountValues.push({ account: a, value, cls, holdings: hv, cash });
+    accountValues.push({ account: a, value, cls, holdings: hv, cash, currency: foreign ? code : 'MYR', native: foreign ? ledger : value, rate });
     if (!a.include_in_networth) continue;
 
     if (a.type === 'investment') {
@@ -164,25 +180,45 @@ export async function computeNetWorth(db: SQLiteDatabase, asOf: string = today()
     holdings: holdingValues,
     pricesAsOf: asOfs.length ? asOfs.sort()[0] : null,
     unpriced: counted.filter((x) => !x.priced && x.position.qty > 0).length,
+    noRate: [...noRate],
   };
 }
 
 const REFRESH_MS = 15 * 60 * 1000;
 
+/**
+ * Today's rate for every currency an account is held in (cached per day, so this is cheap when already fresh).
+ * Returns the codes that could not be fetched and have no cached rate.
+ */
+export async function refreshAccountFx(db: SQLiteDatabase): Promise<string[]> {
+  const rows = await db.getAllAsync<{ currency: string }>("SELECT DISTINCT currency FROM accounts WHERE deleted_at IS NULL AND currency <> 'MYR'");
+  const missing: string[] = [];
+  for (const { currency } of rows) {
+    try {
+      await fxRateFor(db, currency);
+    } catch {
+      missing.push(normCode(currency));
+    }
+  }
+  return missing;
+}
+
 /** Refresh live prices for all holdings. Returns error strings (empty when all succeeded). */
 export async function refreshPrices(db: SQLiteDatabase, force = false): Promise<{ updated: number; errors: string[]; skipped: boolean }> {
+  const fxMissing = await refreshAccountFx(db);
+  const fxErrors = fxMissing.map((c) => `No exchange rate for ${c} (offline?). Open the account to type one.`);
   const last = await repo.getSetting(db, 'prices_refreshed_at');
-  if (!force && last && Date.now() - Date.parse(last) < REFRESH_MS) return { updated: 0, errors: [], skipped: true };
+  if (!force && last && Date.now() - Date.parse(last) < REFRESH_MS) return { updated: 0, errors: fxErrors, skipped: true };
   const holdings = await repo.listHoldings(db);
   const symbols = [...new Set(holdings.map((h) => h.symbol))];
-  if (!symbols.length) return { updated: 0, errors: [], skipped: false };
+  if (!symbols.length) return { updated: 0, errors: fxErrors, skipped: false };
 
   const result = await marketQuotes(db, symbols);
 
   for (const q of result.quotes) await repo.upsertPrice(db, q);
   for (const [code, rate] of Object.entries(result.fx ?? {})) if (code !== 'MYR') await repo.upsertFx(db, code, rate);
   await repo.setSetting(db, 'prices_refreshed_at', new Date().toISOString());
-  return { updated: result.quotes.length, errors: result.errors ?? [], skipped: false };
+  return { updated: result.quotes.length, errors: [...fxErrors, ...(result.errors ?? [])], skipped: false };
 }
 
 /** FX rate for a trade currency: cached if fresh today, otherwise fetched. */

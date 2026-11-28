@@ -30,7 +30,10 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
   const [editTime, setEditTime] = useState(false);
   const strip = useMemo(() => Array.from({ length: STRIP_DAYS * 2 + 1 }, (_, i) => addDays(t, i - STRIP_DAYS)), [t]);
   const stripRef = useRef<ScrollViewInstance>(null);
-  const grid = useMemo(() => monthGrid(month), [month]);
+  const weeks = useMemo(() => {
+    const g = monthGrid(month);
+    return Array.from({ length: g.length / 7 }, (_, i) => g.slice(i * 7, i * 7 + 7));
+  }, [month]);
   const year = Number(month.slice(0, 4));
 
   useEffect(() => {
@@ -102,20 +105,24 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
               <Text key={w} style={st.weekText}>{w}</Text>
             ))}
           </View>
-          <View style={st.days}>
-            {grid.map((d) => {
-              const inMonth = monthOf(d) === month;
-              const on = d === date;
-              const isToday = d === t;
-              return (
-                <Pressable key={d} onPress={() => onPickDate(d)} style={st.dayCell} accessibilityLabel={longDate(d)}>
-                  <View style={[st.dayDot, isToday && !on && st.todayRing, on && { backgroundColor: colors.primary }]}>
-                    <Text style={[st.dayText, !inMonth && { color: colors.faint }, on && { color: '#fff', fontWeight: '700' }]}>{Number(d.slice(8))}</Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
+          {/* One row per week, 7 flex:1 cells each. A single wrapping row with 14.28% widths wraps after 6 on
+              Android (pixel rounding makes 7 cells overflow), which shifted every date one column left. */}
+          {weeks.map((week) => (
+            <View key={week[0]} style={st.week}>
+              {week.map((d) => {
+                const inMonth = monthOf(d) === month;
+                const on = d === date;
+                const isToday = d === t;
+                return (
+                  <Pressable key={d} onPress={() => onPickDate(d)} style={st.dayCell} accessibilityLabel={longDate(d)}>
+                    <View style={[st.dayDot, isToday && !on && st.todayRing, on && { backgroundColor: colors.primary }]}>
+                      <Text style={[st.dayText, !inMonth && { color: colors.faint }, on && { color: '#fff', fontWeight: '700' }]}>{Number(d.slice(8))}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
         </View>
       )}
 
@@ -238,8 +245,7 @@ const st = themedSheet(() =>
   arrow: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   week: { flexDirection: 'row' },
   weekText: { flex: 1, textAlign: 'center', fontSize: 11, fontWeight: '600', color: colors.faint, paddingVertical: 4 },
-  days: { flexDirection: 'row', flexWrap: 'wrap' },
-  dayCell: { width: `${100 / 7}%`, alignItems: 'center', paddingVertical: 3 },
+  dayCell: { flex: 1, alignItems: 'center', paddingVertical: 3 },
   dayDot: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   todayRing: { borderWidth: 1.5, borderColor: colors.primary },
   dayText: { fontSize: 14, color: colors.text },

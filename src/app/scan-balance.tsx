@@ -95,7 +95,7 @@ export default function ScanBalance() {
         if (!notReady && cfg.shareMode !== 'ocr') {
           setPhase('ai');
           try {
-            const reply = readBalanceReply(parseModelJson(await runVision(cfg, BALANCE_PROMPT, prepared.base64, 'image/jpeg', ocr?.text ?? null)));
+            const reply = readBalanceReply(parseModelJson(await runVision(cfg, BALANCE_PROMPT, prepared.base64, 'image/jpeg', ocr?.text ?? null, db)));
             p = detectProvider([reply.provider, reply.accountName].filter(Boolean).join(' ')) ?? p;
             bal = reply.balance ?? bal;
             label = reply.provider;

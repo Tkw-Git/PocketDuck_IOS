@@ -8,7 +8,8 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as repo from '../db/repo';
-import { aiReady, loadAiConfig, runVision, type AiConfig } from './ai';
+import { aiReady, loadAiConfig, providerName, runVisionReply, type AiConfig, type AiProvider } from './ai';
+import { imageKey } from '../lib/aiUsage';
 import { readText, type OcrResult } from './ocr';
 import { buildPrompt, checkReceipt, draftsFromExtract, findDuplicate, normaliseExtract, parseModelJson, type DraftTxn, type Extract, type ScanKind } from '../lib/ocr';
 import { billDraft, findBill, type BillGuess } from '../lib/billFinder';
@@ -78,18 +79,44 @@ export interface AiRead {
   extract: Extract;
   drafts: DraftTxn[];
   warning: string | null;
+  provider: AiProvider | null; // who read it
+  cached: boolean; // true = a saved read of this same image, no new AI use
+  switchNote: string | null; // e.g. "Gemini hit its limit, so Groq read this."
 }
 
-/** AI read of one image (plus the OCR text, when the phone has it). */
-export async function aiExtract(db: SQLiteDatabase, cfg: AiConfig, prepared: Prepared, ocrText: string | null, kind: ScanKind | 'auto'): Promise<AiRead> {
+/**
+ * AI read of one image (plus the OCR text, when the phone has it). Every good reply is saved by image
+ * fingerprint, so the same image is never paid for twice; `fresh` (Retry) asks the AI again.
+ */
+export async function aiExtract(db: SQLiteDatabase, cfg: AiConfig, prepared: Prepared, ocrText: string | null, kind: ScanKind | 'auto', fresh = false): Promise<AiRead> {
+  const [cats, memory] = await Promise.all([repo.listCategories(db), repo.merchantMemory(db)]);
+  const catIds = new Set(cats.map((c) => c.id));
+  const key = imageKey(prepared.base64, kind);
+  const read = (reply: string) => {
+    const extract = normaliseExtract(parseModelJson(reply), catIds);
+    const warning = extract.kind === 'receipt' ? checkReceipt(extract).message : null;
+    return { extract, drafts: draftsFromExtract(extract, today(), memory), warning };
+  };
+  if (!fresh) {
+    const hit = await repo.getAiCache(db, key).catch(() => null);
+    if (hit) {
+      try {
+        return { ...read(hit.reply), provider: hit.provider as AiProvider, cached: true, switchNote: null };
+      } catch {
+        await repo.dropAiCache(db, key).catch(() => {});
+      }
+    }
+  }
   const notReady = aiReady(cfg);
   if (notReady) throw new Error(notReady);
-  const [cats, memory] = await Promise.all([repo.listCategories(db), repo.merchantMemory(db)]);
   const prompt = buildPrompt(kind, cats.map((c) => ({ id: c.id, name: c.name, kind: c.kind })), today());
-  const reply = await runVision(cfg, prompt, prepared.base64, 'image/jpeg', ocrText);
-  const extract = normaliseExtract(parseModelJson(reply), new Set(cats.map((c) => c.id)));
-  const warning = extract.kind === 'receipt' ? checkReceipt(extract).message : null;
-  return { extract, drafts: draftsFromExtract(extract, today(), memory), warning };
+  const r = await runVisionReply(cfg, prompt, prepared.base64, 'image/jpeg', ocrText, db);
+  const out = read(r.text); // throws on a reply that isn't usable, so it is never saved
+  await repo.putAiCache(db, key, r.provider, r.text).catch(() => {});
+  const switchNote = r.switchedFrom.length
+    ? `${r.switchedFrom.map(providerName).join(' and ')} hit ${r.switchedFrom.length > 1 ? 'their limits' : 'its limit'}, so ${providerName(r.provider)} read this.`
+    : null;
+  return { ...out, provider: r.provider, cached: false, switchNote };
 }
 
 /** Saves the receipt (image, items, totals) so the transaction can show it. */

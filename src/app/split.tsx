@@ -156,6 +156,7 @@ export default function SplitBill() {
       headline: `Total ${formatMoney(d.total)} · paid by ${d.paidBy === 'Me' ? 'me' : d.paidBy}`,
       lines: d.lines,
       footer: d.paidBy === 'Me' ? 'Please pay me back your share. Thank you!' : undefined,
+      payQr: d.paidBy === 'Me',
     });
   };
 

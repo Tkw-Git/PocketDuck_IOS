@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { goBack } from '../../ui/nav';
 import * as repo from '../../db/repo';
-import { computeNetWorth, type AccountValue } from '../../services/networth';
+import { computeNetWorth, refreshAccountFx, type AccountValue } from '../../services/networth';
 import { formatMoney } from '../../lib/money';
+import { canHoldCurrency, formatCurrency, isForeign, rateText } from '../../lib/currency';
+import { MASK, useAmountsHidden } from '../../ui/privacy';
 import { Button, Card, ListRow, Money, Muted, Screen, Title, styles as s } from '../../ui/components';
 import { loadLookups, type Lookups } from '../../ui/hooks';
 import { TxnRow } from '../../ui/TxnRow';
 import { ProviderBadge } from '../../ui/BankLogo';
 import { TYPE_LABEL } from '../../ui/labels';
-import { space } from '../../ui/theme';
+import { colors, space } from '../../ui/theme';
 
 const LIAB = new Set<repo.AccountType>(['credit', 'loan']);
 
@@ -28,6 +30,7 @@ export default function AccountScreen() {
   const [txns, setTxns] = useState<repo.Txn[]>([]);
   const [entries, setEntries] = useState<{ id: string; value: number; as_of: string }[]>([]);
   const [lk, setLk] = useState<Lookups | null>(null);
+  const hidden = useAmountsHidden();
 
   useEffect(() => {
     if (isNew) router.replace({ pathname: '/account-edit', params: { id: 'new', type: typeParam ?? 'bank' } });
@@ -39,6 +42,8 @@ export default function AccountScreen() {
     const a = await repo.getAccount(db, id);
     if (!a) return;
     setAcc(a);
+    // A foreign account needs today's rate for its RM value (cached per day).
+    if (isForeign(a.currency)) await refreshAccountFx(db);
     const nw = await computeNetWorth(db);
     setVal(nw.accounts.find((x) => x.account.id === id) ?? null);
     setTxns(await repo.listTransactions(db, { accountId: id, limit: 30 }));
@@ -83,6 +88,7 @@ export default function AccountScreen() {
   if (!acc || !lk) return <Screen>{null}</Screen>;
   const value = val?.value ?? 0;
   const owed = LIAB.has(acc.type) ? -value : null;
+  const foreign = !!val && isForeign(val.currency);
 
   return (
     <Screen>
@@ -92,7 +98,18 @@ export default function AccountScreen() {
           <ProviderBadge account={acc} size={40} />
           <Muted style={{ flex: 1 }}>{TYPE_LABEL[acc.type]}{acc.archived ? ' · archived' : ''}</Muted>
         </View>
-        <Money cents={owed !== null ? owed : value} style={s.big} />
+        {foreign && val ? (
+          <>
+            <Text style={[s.big, { color: colors.text, fontVariant: ['tabular-nums'] }]} accessibilityLabel={hidden ? 'Balance hidden' : undefined}>
+              {hidden ? MASK : formatCurrency(val.native, val.currency)}
+            </Text>
+            <Muted>
+              {val.rate ? `≈ ${hidden ? MASK : formatMoney(value)} · ${rateText(val.currency, val.rate)}` : `No ${val.currency} rate yet: counted as RM 0 until one is fetched. Edit to type a rate.`}
+            </Muted>
+          </>
+        ) : (
+          <Money cents={owed !== null ? owed : value} style={s.big} />
+        )}
         {owed !== null ? <Muted>{owed >= 0 ? 'owed' : 'in credit'}</Muted> : null}
         {acc.type === 'credit' && acc.credit_limit ? <Muted>Available {formatMoney(acc.credit_limit - Math.max(0, owed ?? 0))} of {formatMoney(acc.credit_limit)}</Muted> : null}
         {acc.type === 'credit' && acc.credit_due_day ? <Muted>Statement day {acc.credit_statement_day ?? '–'} · due day {acc.credit_due_day}</Muted> : null}
@@ -113,6 +130,21 @@ export default function AccountScreen() {
         )}
         <Button title="Edit" kind="secondary" icon="settings-outline" style={{ flex: 1 }} onPress={() => router.push({ pathname: '/account-edit', params: { id: acc.id } })} />
       </View>
+      {canHoldCurrency(acc.type) && !acc.archived ? (
+        // One currency per account: CNY cash next to RM cash is its own account ("Cash CNY").
+        <Button
+          title={foreign ? 'Add another currency' : `Hold ${acc.type === 'cash' ? 'cash' : 'money'} in another currency`}
+          icon="globe-outline"
+          kind="ghost"
+          style={{ marginTop: -space.sm, marginBottom: space.md }}
+          onPress={() =>
+            router.push({
+              pathname: '/account-edit',
+              params: { id: 'new', type: acc.type, base: acc.name.replace(/\s+[A-Z]{3}$/, ''), ...(foreign ? {} : { currency: 'CNY' }) },
+            })
+          }
+        />
+      ) : null}
 
       {acc.type === 'investment' && val?.holdings.length ? (
         <>

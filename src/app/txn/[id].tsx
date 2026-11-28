@@ -10,7 +10,7 @@ import { centsToKeypad, formatKeypad, hasOperator, keypadCents } from '../../lib
 import { normaliseDate, nowTime, shortDate, today } from '../../lib/dates';
 import { merchantKey } from '../../lib/merchant';
 import { Icon, Label, Muted } from '../../ui/components';
-import { KeypadGrid, SumPreview, useShake } from '../../ui/AmountKeypad';
+import { AmountField, KeypadGrid, SumPreview, useShake } from '../../ui/AmountKeypad';
 import { CategoryGrid } from '../../ui/CategoryGrid';
 import { DateSheet } from '../../ui/DateSheet';
 import { AccountSheet, MerchantSheet } from '../../ui/sheets';
@@ -22,6 +22,10 @@ import { tripForDate, type Trip } from '../../services/trips';
 import { repeatTransaction } from '../../services/recurring';
 import { ruleLabel } from '../../lib/recurring';
 import { currencyInfo, keypadToMinor, toRm } from '../../lib/trips';
+import { fxRateFor } from '../../services/networth';
+import {
+  BASE_CURRENCY, convertMinor, decimalsOf, formatCurrency, isForeign, keypadToMinorUnits, minorToFieldText, minorToKeypadText, minorToRm, normCode, rateText, transferMoney,
+} from '../../lib/currency';
 import { colors, radius, space, themedSheet } from '../../ui/theme';
 import { cardColor } from '../../lib/banks';
 import { useSaveGuard } from '../../ui/useSaveGuard';
@@ -30,6 +34,22 @@ import { useSaveGuard } from '../../ui/useSaveGuard';
 function foreignAmount(t: repo.Txn | null): { currency: string; keypad: string } | null {
   if (!t?.orig_currency || t.orig_amount == null) return null;
   return { currency: t.orig_currency, keypad: String(t.orig_amount / 10 ** currencyInfo(t.orig_currency).decimals) };
+}
+
+/** A saved record's amount in its account's own currency (Cash CNY) as keypad text; null for RM accounts. */
+function ownAmount(t: repo.Txn | null): string | null {
+  if (!t || !isForeign(t.currency) || t.orig_currency !== t.currency || t.orig_amount == null) return null;
+  return minorToKeypadText(t.orig_amount, t.currency);
+}
+
+/** "1 CNY = RM 0.667" for a transfer between RM and another currency, "1 CNY = 21.5 JPY" between two others. */
+function transferRateText(sent: number, from: string, received: number, to: string): string | null {
+  if (!sent || !received) return null;
+  const units = (minor: number, c: string) => minor / 10 ** decimalsOf(c);
+  if (!isForeign(from)) return rateText(to, units(sent, from) / units(received, to));
+  if (!isForeign(to)) return rateText(from, units(received, to) / units(sent, from));
+  const r = units(received, to) / units(sent, from);
+  return `1 ${from} = ${r < 0.1 ? r.toFixed(5) : r.toFixed(3)} ${to}`;
 }
 
 const TYPES: { value: repo.TxnType; label: string }[] = [
@@ -82,6 +102,11 @@ export default function TxnEditor() {
   const foreignTouched = React.useRef(false);
   // The user typed an amount (or switched RM / trip currency), so it is no longer the saved one.
   const [amountEdited, setAmountEdited] = useState(false);
+  // Currencies: today's rate (RM per 1 unit) for the accounts' own currencies; null = none (offline, nothing cached).
+  const [rates, setRates] = useState<Record<string, number | null>>({});
+  const asked = React.useRef(new Set<string>());
+  // A transfer between currencies: what arrived (typed from the money changer), or empty for today's rate.
+  const [received, setReceived] = useState('');
   const saving = useSaveGuard(); // a quick double tap on Add must not add the record twice
 
 
@@ -99,7 +124,13 @@ export default function TxnEditor() {
       if (!t) return;
       setExisting(t);
       setType(t.type);
-      setAmount(centsToKeypad(t.amount));
+      // A record on an account held in another currency edits that currency (CNY 10), not its RM value.
+      setAmount(ownAmount(t) ?? centsToKeypad(t.amount));
+      if (t.type === 'transfer') {
+        const toCur = normCode(t.to_account_id ? l.account.get(t.to_account_id)?.currency : null);
+        if (t.to_amount != null && t.to_currency) setReceived(minorToKeypadText(t.to_amount, t.to_currency));
+        else if (isForeign(t.currency) && !isForeign(toCur)) setReceived(centsToKeypad(t.amount));
+      }
       setAccount(t.account_id);
       setToAccount(t.to_account_id);
       setCategory(t.category_id);
@@ -122,7 +153,8 @@ export default function TxnEditor() {
     tripForDate(db, normaliseDate(date) ?? today()).then((t) => {
       if (!alive) return;
       setTrip(t);
-      if (foreignTouched.current) return;
+      // Records on an account held in another currency keep its amount; the trip only tags them.
+      if (foreignTouched.current || ownAmount(existing) !== null) return;
       const orig = foreignAmount(existing);
       if (orig) {
         // Editing a record saved in a trip currency: show ¥3000 only while this date's trip uses ¥ at a known rate.
@@ -141,8 +173,47 @@ export default function TxnEditor() {
     };
   }, [db, date, existing, amountEdited, isNew, amountParam, typeParam]);
 
-  // The keypad is in the trip's currency only while there is a trip with a rate to turn it into RM.
-  const inForeign = foreign && !!trip && trip.currency !== 'MYR' && !!trip.rate;
+  // Accounts held in another currency (Cash CNY): the keypad is in that currency and the RM value follows today's rate.
+  const accObj = account ? lk?.account.get(account) : undefined;
+  const toObj = toAccount ? lk?.account.get(toAccount) : undefined;
+  const accCur = normCode(accObj?.currency);
+  const toCur = normCode(toObj?.currency);
+  const ownForeign = isForeign(accCur);
+  const crossTransfer = type === 'transfer' && !!toObj && toCur !== accCur;
+  useEffect(() => {
+    for (const c of [accCur, toCur]) {
+      if (!isForeign(c) || asked.current.has(c)) continue;
+      asked.current.add(c);
+      fxRateFor(db, c)
+        .then((r) => setRates((m) => ({ ...m, [c]: r })))
+        .catch(() => setRates((m) => ({ ...m, [c]: null })));
+    }
+  }, [db, accCur, toCur]);
+  const fromRate = ownForeign ? rates[accCur] ?? null : 1;
+  const toRate = isForeign(toCur) ? rates[toCur] ?? null : 1;
+
+  // The keypad is in the trip's currency only while there is a trip with a rate to turn it into RM
+  // (spending and income on an RM account; an account held in another currency always uses its own).
+  const inForeign = !ownForeign && foreign && (type === 'expense' || type === 'income') && !!trip && trip.currency !== 'MYR' && !!trip.rate;
+  const kCur = ownForeign ? accCur : inForeign ? trip!.currency : BASE_CURRENCY;
+  const kSym = ownForeign ? accCur : inForeign ? currencyInfo(trip!.currency).symbol : 'RM';
+  const kDecimals = ownForeign ? decimalsOf(accCur) : inForeign ? currencyInfo(trip!.currency).decimals : 2;
+  const kMax = ownForeign || inForeign ? 999_999_999 : undefined;
+  const typedNow = keypadCents(amount, kMax);
+  const sentMinor = typedNow ? keypadToMinorUnits(typedNow, kCur) : null;
+  const suggested = crossTransfer && sentMinor && fromRate && toRate ? convertMinor(sentMinor, accCur, fromRate, toCur, toRate) : null;
+  const receivedTyped = (() => {
+    const c = keypadCents(received, 999_999_999);
+    return c ? keypadToMinorUnits(c, toCur) : null;
+  })();
+  const receivedMinor = receivedTyped ?? suggested;
+  /** Picking an account in another currency changes what the keypad's digits mean, so the saved amount no longer holds. */
+  const pickAccount = (side: 'from' | 'to', id: string) => {
+    const before = side === 'from' ? accCur : toCur;
+    if (normCode(lk?.account.get(id)?.currency) !== before) setAmountEdited(true);
+    if (side === 'from') setAccount(id);
+    else setToAccount(id);
+  };
   const setTyped = (v: string) => {
     setAmountEdited(true);
     setAmount(v);
@@ -155,15 +226,12 @@ export default function TxnEditor() {
 
   /** `then: 'split'` saves the bill, then opens Split bill for it. Returns true once saved (the screen then closes). */
   const save = saving.wrap(async (then?: 'split'): Promise<boolean> => {
-    const typed = keypadCents(amount, inForeign ? 999_999_999 : undefined);
-    const cur = inForeign ? trip!.currency : null;
-    const origMinor = cur && typed ? keypadToMinor(typed, cur) : null;
+    const typed = keypadCents(amount, kMax);
     // Amount left alone on a saved record (only the category or note changed): keep its saved RM amount and rate.
     // It may be the card's corrected charge, or converted at an older rate; converting ¥3000 again at today's
     // rate would quietly change it.
     const keepSaved = !!existing && !amountEdited;
-    const cents = keepSaved ? existing!.amount : cur && origMinor ? toRm(origMinor, cur, trip!.rate!) : typed;
-    if (!cents) {
+    if (!keepSaved && !typed) {
       nudge();
       toast(amount && hasOperator(amount) ? 'The sum must come to more than 0' : 'Amount is required', 'error');
       return false;
@@ -175,6 +243,58 @@ export default function TxnEditor() {
     if (type === 'transfer' && (!toAccount || toAccount === account)) {
       toast('Choose a different account to move money to', 'error');
       return false;
+    }
+    // Money fields: RM `cents` for every total, plus the account's own currency and, for transfers, what arrived.
+    const minor = typed ? keypadToMinorUnits(typed, kCur) : 0;
+    let cents: number;
+    let money: Parameters<typeof repo.setTxnCurrency>[2];
+    if (keepSaved) {
+      cents = existing!.amount;
+      money = {
+        currency: existing!.currency,
+        orig_amount: existing!.orig_amount ?? null,
+        orig_currency: existing!.orig_currency ?? null,
+        fx_rate: existing!.fx_rate ?? null,
+        to_amount: existing!.to_amount ?? null,
+        to_currency: existing!.to_currency ?? null,
+      };
+    } else if (type === 'transfer') {
+      if (crossTransfer && !receivedMinor) {
+        toast(`No ${isForeign(toCur) && !toRate ? toCur : accCur} rate right now. Type what arrived in ${toObj?.name ?? 'the other account'}.`, 'error');
+        return false;
+      }
+      if (ownForeign && isForeign(toCur) && !fromRate) {
+        toast(`No ${accCur} rate right now (offline?). Open the account to type one.`, 'error');
+        return false;
+      }
+      const { amount: rm, ...rest } = transferMoney(minor, accCur, fromRate, crossTransfer ? receivedMinor! : minor, toCur);
+      cents = rm;
+      money = rest;
+    } else if (ownForeign) {
+      if (!fromRate) {
+        toast(`No ${accCur} rate right now (offline?). Open the account to type one.`, 'error');
+        return false;
+      }
+      cents = minorToRm(minor, accCur, fromRate);
+      money = { currency: accCur, orig_amount: minor, orig_currency: accCur, fx_rate: fromRate, to_amount: null, to_currency: null };
+    } else if (inForeign) {
+      const cur = trip!.currency;
+      const origMinor = keypadToMinor(typed!, cur);
+      cents = toRm(origMinor, cur, trip!.rate!);
+      money = { currency: BASE_CURRENCY, orig_amount: origMinor, orig_currency: cur, fx_rate: trip!.rate, to_amount: null, to_currency: null };
+    } else {
+      cents = typed!;
+      // Typed in RM. A card charge corrected by hand keeps the foreign amount noted on it; a record moved off an
+      // account held in another currency drops that currency.
+      const wasOwn = !!existing && isForeign(existing.currency) && existing.orig_currency === existing.currency;
+      money = {
+        currency: BASE_CURRENCY,
+        orig_amount: wasOwn ? null : existing?.orig_amount ?? null,
+        orig_currency: wasOwn ? null : existing?.orig_currency ?? null,
+        fx_rate: wasOwn ? null : existing?.fx_rate ?? null,
+        to_amount: null,
+        to_currency: null,
+      };
     }
     const savedId = await repo.saveTransaction(db, {
       id: existing?.id,
@@ -194,10 +314,11 @@ export default function TxnEditor() {
     const tagTrip = trip && (type === 'expense' || type === 'income') ? trip.id : null;
     await repo.setTxnTrip(db, savedId, {
       trip_id: tagTrip ?? existing?.trip_id ?? null,
-      orig_amount: cur && !keepSaved ? origMinor : existing?.orig_amount ?? null,
-      orig_currency: cur && !keepSaved ? cur : existing?.orig_currency ?? null,
-      fx_rate: cur && !keepSaved ? trip!.rate : existing?.fx_rate ?? null,
+      orig_amount: money.orig_amount,
+      orig_currency: money.orig_currency,
+      fx_rate: money.fx_rate,
     });
+    await repo.setTxnCurrency(db, savedId, money);
     if (repeat && !existing?.recurring_id && (type === 'expense' || type === 'income')) await repeatTransaction(db, savedId, true);
     await repo.setSetting(db, 'last_account', account);
     const what = type === 'transfer' ? 'Transfer' : lk?.category.get(effectiveCategory ?? '')?.name ?? 'Uncategorised';
@@ -205,7 +326,8 @@ export default function TxnEditor() {
       router.replace({ pathname: '/split', params: { txn: savedId } });
       return true;
     }
-    toast(`${existing ? 'Updated' : 'Added'} ${formatMoney(cents)} · ${what}${repeat && !existing?.recurring_id ? ' · repeats monthly' : ''}`);
+    const shown = isForeign(money.currency) && money.orig_currency === money.currency && money.orig_amount != null ? formatCurrency(Math.abs(money.orig_amount), money.currency) : formatMoney(cents);
+    toast(`${existing ? 'Updated' : 'Added'} ${shown} · ${what}${repeat && !existing?.recurring_id ? ' · repeats monthly' : ''}`);
     goBack(router);
     return true;
   });
@@ -232,8 +354,8 @@ export default function TxnEditor() {
   const locked = existing?.source === 'investment' || inSplit || existing?.type === 'adjust';
   const canSplit = type === 'expense' && !locked;
   const amountColor = type === 'income' ? colors.income : type === 'transfer' ? colors.transfer : colors.expense;
-  const acc = account ? lk.account.get(account) : undefined;
-  const to = toAccount ? lk.account.get(toAccount) : undefined;
+  const acc = accObj;
+  const to = toObj;
   const dateLabel = date === today() ? 'Today' : `${shortDate(date)}${date > today() ? ' ·future' : ''}`;
   const merchantLabel = type === 'income' ? 'From' : type === 'transfer' ? 'Description' : 'Merchant';
 
@@ -281,6 +403,11 @@ export default function TxnEditor() {
                 accessibilityRole="button"
                 accessibilityLabel="Swap from and to"
                 onPress={() => {
+                  // The keypad holds what left: swapping sides between currencies changes what it means.
+                  if (accCur !== toCur) {
+                    setAmountEdited(true);
+                    setReceived('');
+                  }
                   setAccount(toAccount);
                   setToAccount(account);
                 }}
@@ -290,6 +417,28 @@ export default function TxnEditor() {
               </Pressable>
             </View>
             <AccountCard label="To" account={to} onPress={() => setSheet('to')} />
+            {crossTransfer && to ? (
+              <View style={{ marginTop: space.md }}>
+                <AmountField
+                  label={`Arrived in ${to.name} (${toCur === BASE_CURRENCY ? 'RM' : toCur})`}
+                  value={received}
+                  onChange={(v) => {
+                    setReceived(v);
+                    setAmountEdited(true);
+                  }}
+                  prefix={toCur === BASE_CURRENCY ? 'RM' : toCur}
+                  decimals={decimalsOf(toCur)}
+                  max={999_999_999}
+                  placeholder={suggested ? `${toCur === BASE_CURRENCY ? 'RM' : toCur} ${minorToFieldText(suggested, toCur)} at today’s rate` : 'What arrived'}
+                  style={{ marginBottom: space.xs }}
+                />
+                <Muted>
+                  {sentMinor && receivedMinor
+                    ? `${transferRateText(sentMinor, accCur, receivedMinor, toCur)}${receivedTyped ? ' (your rate)' : ' today'}. Type what the money changer gave you if it differs.`
+                    : `Money changes from ${accCur} to ${toCur}. Type the amount that left, then what arrived.`}
+                </Muted>
+              </View>
+            ) : null}
             <Muted style={{ marginTop: space.md }}>Transfers move money between your own accounts. They are not counted as spending.</Muted>
           </View>
         ) : (
@@ -359,7 +508,7 @@ export default function TxnEditor() {
               </Pressable>
             )
           ) : null}
-          {trip && trip.currency !== 'MYR' && trip.rate && (type === 'expense' || type === 'income') ? (
+          {trip && trip.currency !== 'MYR' && trip.rate && (type === 'expense' || type === 'income') && !ownForeign ? (
             <Pressable
               accessibilityRole="switch"
               accessibilityState={{ checked: foreign }}
@@ -389,15 +538,24 @@ export default function TxnEditor() {
             style={[st.amount, { color: amount ? amountColor : colors.faint }]}
             numberOfLines={1}
             adjustsFontSizeToFit
-            accessibilityLabel={`Amount ${inForeign ? trip!.currency : 'RM'} ${formatKeypad(amount)}`}
+            accessibilityLabel={`Amount ${kCur === BASE_CURRENCY ? 'RM' : kCur} ${formatKeypad(amount)}`}
           >
-            {inForeign ? currencyInfo(trip!.currency).symbol : 'RM'} {formatKeypad(amount)}
+            {kSym} {formatKeypad(amount)}
           </Text>
         </Animated.View>
-        <SumPreview value={amount} prefix={inForeign ? currencyInfo(trip!.currency).symbol : 'RM'} decimals={inForeign ? currencyInfo(trip!.currency).decimals : 2} />
+        <SumPreview value={amount} prefix={kSym} decimals={kDecimals} />
         {inForeign && keypadCents(amount, 999_999_999) ? (
           <Text style={st.approx} accessibilityLiveRegion="polite">
             ≈ {formatMoney(toRm(keypadToMinor(keypadCents(amount, 999_999_999)!, trip!.currency), trip!.currency, trip!.rate!))}
+          </Text>
+        ) : null}
+        {ownForeign && type !== 'transfer' ? (
+          <Text style={st.approx} accessibilityLiveRegion="polite">
+            {rates[accCur] === undefined
+              ? `Getting today’s ${accCur} rate…`
+              : !fromRate
+                ? `No ${accCur} rate right now (offline?). Open the account to type one.`
+                : `${sentMinor ? `≈ ${formatMoney(minorToRm(sentMinor, accCur, fromRate))} · ` : ''}${rateText(accCur, fromRate)}`}
           </Text>
         ) : null}
 
@@ -410,8 +568,8 @@ export default function TxnEditor() {
           <KeypadGrid
             value={amount}
             onChange={setTyped}
-            decimals={inForeign ? currencyInfo(trip!.currency).decimals : 2}
-            max={inForeign ? 999_999_999 : undefined}
+            decimals={kDecimals}
+            max={kMax}
             dateLabel={dateLabel}
             onDatePress={() => setSheet('date')}
             onReject={nudge}
@@ -430,8 +588,8 @@ export default function TxnEditor() {
       </View>
 
       <DateSheet visible={sheet === 'date'} date={date} time={time} onPickDate={setDate} onChangeTime={setTime} onClose={() => setSheet(null)} />
-      <AccountSheet visible={sheet === 'account'} title={type === 'transfer' ? 'From account' : 'Account'} accounts={lk.accounts} value={account} onPick={setAccount} onClose={() => setSheet(null)} />
-      <AccountSheet visible={sheet === 'to'} title="To account" accounts={lk.accounts} value={toAccount} exclude={account} onPick={setToAccount} onClose={() => setSheet(null)} />
+      <AccountSheet visible={sheet === 'account'} title={type === 'transfer' ? 'From account' : 'Account'} accounts={lk.accounts} value={account} onPick={(v) => pickAccount('from', v)} onClose={() => setSheet(null)} />
+      <AccountSheet visible={sheet === 'to'} title="To account" accounts={lk.accounts} value={toAccount} exclude={account} onPick={(v) => pickAccount('to', v)} onClose={() => setSheet(null)} />
       <MerchantSheet
         visible={sheet === 'merchant'}
         label={merchantLabel}

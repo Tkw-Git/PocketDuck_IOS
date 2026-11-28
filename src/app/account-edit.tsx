@@ -1,12 +1,16 @@
 // Add or update an account (the card's Update button, and every "Add account" button).
 // Current value → saving a new value records it as of today (an adjustment, or a value entry for assets).
-import React, { useCallback, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import * as ImagePicker from 'expo-image-picker';
 import * as repo from '../db/repo';
-import { computeNetWorth, setAccountValue } from '../services/networth';
+import { computeNetWorth, fxRateFor, setAccountValue } from '../services/networth';
+import {
+  BASE_CURRENCY, canHoldCurrency, currencyChoices, currencyName, decimalsOf, formatCurrency, isForeign, keypadToMinorUnits, minorToFieldText, minorToRm, normCode,
+  rateText,
+} from '../lib/currency';
 import { keepImage } from '../services/scan';
 import { expectExternal } from '../services/appLock';
 import { formatMoney, validateAmount, validateRate } from '../lib/money';
@@ -22,11 +26,20 @@ import { toast } from '../ui/toast';
 import { colors, radius, space, themedSheet } from '../ui/theme';
 
 const LIAB = new Set<repo.AccountType>(['credit', 'loan']);
+const formatCurrencyAbs = (minor: number, code: string) => formatCurrency(Math.abs(minor), code);
 const CARD_COLORS = ['#22304A', '#1F5C4A', '#7A1F2B', '#2E2E35', '#155E75', '#3D2E6B', ...ACCOUNT_COLORS];
 
 export default function AccountEdit() {
   // id=new&type=bank|credit|loan|asset… presets the type; value= prefills the amount (from Scan balance).
-  const { id, type: typeParam, name: nameParam, value: valueParam } = useLocalSearchParams<{ id: string; type?: string; name?: string; value?: string }>();
+  // currency= presets the currency; base=Cash (from "Add another currency") names the new account "Cash CNY".
+  const { id, type: typeParam, name: nameParam, value: valueParam, currency: currencyParam, base } = useLocalSearchParams<{
+    id: string;
+    type?: string;
+    name?: string;
+    value?: string;
+    currency?: string;
+    base?: string;
+  }>();
   const isNew = !id || id === 'new';
   const db = useSQLiteContext();
   const router = useRouter();
@@ -34,7 +47,20 @@ export default function AccountEdit() {
   const [acc, setAcc] = useState<repo.Account | null>(null);
   const [current, setCurrent] = useState(0); // signed cents now
   const [hasTxns, setHasTxns] = useState(false);
-  const [name, setName] = useState(nameParam ?? '');
+  const [name, setNameState] = useState(nameParam ?? (base && isForeign(currencyParam) ? `${base} ${normCode(currencyParam)}` : base) ?? '');
+  const [nameTouched, setNameTouched] = useState(!!nameParam);
+  const setName = (v: string) => {
+    setNameTouched(true);
+    setNameState(v);
+  };
+  // The account's own currency (cash, bank and e-wallet only; the rest stay RM).
+  const [currency, setCurrencyState] = useState(normCode(currencyParam));
+  const [savedCurrency, setSavedCurrency] = useState(BASE_CURRENCY);
+  const [held, setHeld] = useState<string[]>([]);
+  const [otherCode, setOtherCode] = useState<string | null>(null);
+  // Today's rate: undefined while loading, null when offline with nothing cached (then the user types one).
+  const [fx, setFx] = useState<{ code: string; value: number | null } | undefined>(undefined);
+  const [ownRate, setOwnRate] = useState('');
   const [type, setType] = useState<repo.AccountType>((typeParam as repo.AccountType) || 'bank');
   const [assetClass, setAssetClass] = useState<string>('retirement');
   const [value, setValue] = useState(valueParam ? (Number(valueParam) / 100).toFixed(2) : '');
@@ -54,7 +80,10 @@ export default function AccountEdit() {
     const a = await repo.getAccount(db, id);
     if (!a) return;
     setAcc(a);
-    setName(a.name);
+    setNameState(a.name);
+    setNameTouched(true);
+    setCurrencyState(normCode(a.currency));
+    setSavedCurrency(normCode(a.currency));
     setType(a.type);
     setAssetClass(a.asset_class ?? 'retirement');
     setColor(a.color || AUTO_COLOR);
@@ -69,11 +98,12 @@ export default function AccountEdit() {
     const nw = await computeNetWorth(db);
     const av = nw.accounts.find((x) => x.account.id === id);
     // Investment accounts edit the uninvested cash only (holdings are valued from trades and prices).
-    const v = av ? (a.type === 'investment' ? av.cash : av.value) : a.opening_balance;
+    // A foreign account edits its own currency (CNY 10.00), not the RM value.
+    const v = av ? (a.type === 'investment' ? av.cash : av.native) : a.opening_balance;
     setCurrent(v);
     const shown = LIAB.has(a.type) ? -v : v;
     // A value from Scan balance wins over the stored one.
-    if (!valueParam) setValue(shown ? (shown / 100).toFixed(2) : '0');
+    if (!valueParam) setValue(shown ? minorToFieldText(shown, a.currency) : '0');
     setHasTxns((await repo.listTransactions(db, { accountId: id, limit: 1 })).length > 0);
   }, [db, id, isNew, valueParam]);
 
@@ -82,6 +112,47 @@ export default function AccountEdit() {
       load();
     }, [load]),
   );
+
+  // Currencies already held by other accounts come first in the picker.
+  useEffect(() => {
+    repo.listAccounts(db, true).then((list) => setHeld([...new Set(list.map((a) => normCode(a.currency)).filter(isForeign))]));
+  }, [db]);
+
+  const holdsCurrency = canHoldCurrency(type);
+  const cur = holdsCurrency ? currency : BASE_CURRENCY;
+  const foreign = isForeign(cur);
+  // The currency can't change once records are saved in it: their amounts would mean something else.
+  const currencyLocked = !isNew && hasTxns;
+
+  useEffect(() => {
+    if (!foreign) return;
+    let alive = true;
+    // A rate for another code reads as "loading" (marketRate checks the code), so no reset is needed here.
+    fxRateFor(db, cur)
+      .then((r) => alive && setFx({ code: cur, value: r }))
+      .catch(() => alive && setFx({ code: cur, value: null }));
+    return () => {
+      alive = false;
+    };
+  }, [db, cur, foreign]);
+
+  const setCurrency = (code: string) => {
+    const c = normCode(code);
+    setCurrencyState(c);
+    setOwnRate('');
+    // "Cash" → "Cash CNY" while the user has not typed a name of their own.
+    if (base && !nameTouched) setNameState(isForeign(c) ? `${base} ${c}` : base);
+  };
+
+  const marketRate = fx && fx.code === cur ? fx.value : undefined;
+  const typedRate = Number(ownRate.replace(',', '.'));
+  const fxUse = foreign ? (marketRate ?? (typedRate > 0 ? typedRate : null)) : 1;
+  const typedCents = (() => {
+    const v = validateAmount(value, 'Value');
+    return 'error' in v ? null : v.cents;
+  })();
+  const choices = currencyChoices(held);
+  const shownChoices = choices.includes(cur) ? choices : [choices[0], cur, ...choices.slice(1)];
 
   const provider = detectProvider(name);
   const liab = LIAB.has(type);
@@ -103,7 +174,12 @@ export default function AccountEdit() {
     if (!name.trim()) return Alert.alert('Name', 'Give the account a name.');
     const vv = validateAmount(value, valueLabel);
     if ('error' in vv) return Alert.alert('Check the amount', vv.error);
-    const signed = liab ? -vv.cents : vv.cents;
+    // Minor units of the account's currency (RM sen, CNY fen, JPY yen).
+    const minor = keypadToMinorUnits(vv.cents, cur);
+    const signed = liab ? -minor : minor;
+    if (foreign && !fxUse) return Alert.alert('Exchange rate', `No rate for ${cur} right now (offline?). Type how many RM 1 ${cur} is worth.`);
+    // Changing the currency of an account with no records: start again at the typed value.
+    const restart = !isNew && cur !== savedCurrency;
     const lim = type === 'credit' ? validateAmount(limit, 'Credit limit') : { cents: 0 };
     if ('error' in lim) return Alert.alert('Check the amount', lim.error);
     const useRate = type === 'loan' || (type === 'asset' && fd);
@@ -122,8 +198,9 @@ export default function AccountEdit() {
         name: name.trim(),
         type,
         asset_class: type === 'asset' ? assetClass : null,
+        currency: cur,
         // New accounts start at the value; existing ones keep their opening balance and get an adjustment.
-        opening_balance: isNew ? signed : acc?.opening_balance ?? 0,
+        opening_balance: isNew || restart ? signed : acc?.opening_balance ?? 0,
         color,
         icon: repo.iconFor(type),
         credit_due_day: type === 'credit' ? day(dueDay) : null,
@@ -137,12 +214,14 @@ export default function AccountEdit() {
         provider: provider?.key ?? null,
         logo_uri: logoUri,
       });
-      if (isNew) {
+      // A typed rate (offline) is kept like a fetched one until a live rate replaces it.
+      if (foreign && marketRate == null && fxUse) await repo.upsertFx(db, cur, fxUse);
+      if (isNew || restart) {
         if (type === 'asset' && signed) await repo.addBalanceEntry(db, newId, signed, today());
-        toast('Account added');
+        toast(isNew ? 'Account added' : 'Saved');
       } else if (signed !== current) {
         const { delta } = await setAccountValue(db, newId, signed);
-        toast(`Updated · ${formatMoney(Math.abs(delta))} ${delta >= 0 ? 'added' : 'removed'}`);
+        toast(`Updated · ${foreign ? formatCurrencyAbs(delta, cur) : formatMoney(Math.abs(delta))} ${delta >= 0 ? 'added' : 'removed'}`);
       } else toast('Saved');
       goBack(router);
     } catch (e) {
@@ -191,9 +270,24 @@ export default function AccountEdit() {
           <Text style={st.scanText}>Scan</Text>
         </Pressable>
       </View>
-      <AmountField value={value} onChange={setValue} big hideLabel />
-      <Muted style={{ fontSize: 12, marginTop: -space.sm, marginBottom: space.sm }}>
+      <AmountField value={value} onChange={setValue} big hideLabel prefix={foreign ? cur : 'RM'} decimals={decimalsOf(cur)} />
+      {foreign ? (
+        <View style={st.rateBox}>
+          <Text style={st.rateText} accessibilityLiveRegion="polite">
+            {marketRate === undefined
+              ? 'Getting today’s rate…'
+              : fxUse
+                ? `${typedCents ? `≈ ${formatMoney(minorToRm(keypadToMinorUnits(typedCents, cur), cur, fxUse))} · ` : ''}${rateText(cur, fxUse)}${marketRate ? ' today' : ' (yours)'}`
+                : `No rate for ${cur} right now (offline). Type one below.`}
+          </Text>
+          {marketRate === null ? (
+            <AmountField label={`Your rate: RM for 1 ${cur}`} value={ownRate} onChange={setOwnRate} prefix="RM" decimals={4} placeholder="e.g. 0.62" />
+          ) : null}
+        </View>
+      ) : null}
+      <Muted style={{ fontSize: 12, marginTop: foreign ? 0 : -space.sm, marginBottom: space.sm }}>
         {isNew ? 'The account starts at this amount.' : 'Saving a new value records it as of today. It does not count as spending or income.'}
+        {foreign ? ' Net worth counts it in RM at today’s rate.' : ''}
       </Muted>
       {!isNew && type !== 'asset' ? (
         <Text style={st.link} onPress={() => router.push({ pathname: '/txn/[id]', params: { id: 'new', type: 'transfer', accountId: acc?.id ?? '' } })}>
@@ -217,6 +311,46 @@ export default function AccountEdit() {
           <Chip key={t} label={TYPE_LABEL[t]} icon={repo.iconFor(t)} selected={type === t} onPress={() => setType(t)} />
         ))}
       </View>
+      {holdsCurrency ? (
+        <>
+          <Label>Currency</Label>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: space.xs }} contentContainerStyle={{ paddingVertical: 2 }}>
+            {shownChoices.map((c) => (
+              <Chip
+                key={c}
+                label={c === BASE_CURRENCY ? 'RM' : c}
+                selected={cur === c && otherCode === null}
+                onPress={currencyLocked ? undefined : () => (setOtherCode(null), setCurrency(c))}
+              />
+            ))}
+            {!currencyLocked ? <Chip label="Other…" icon="create-outline" selected={otherCode !== null} onPress={() => setOtherCode((o) => (o === null ? '' : o))} /> : null}
+          </ScrollView>
+          {otherCode !== null && !currencyLocked ? (
+            <TextInput
+              value={otherCode}
+              onChangeText={(t) => {
+                const c = t.replace(/[^a-z]/gi, '').toUpperCase().slice(0, 3);
+                setOtherCode(c);
+                if (c.length === 3) setCurrency(c);
+              }}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={3}
+              placeholder="3-letter code, e.g. NZD"
+              placeholderTextColor={colors.faint}
+              accessibilityLabel="Currency code"
+              style={st.codeInput}
+            />
+          ) : null}
+          <Muted style={{ fontSize: 12, marginBottom: space.sm }}>
+            {currencyLocked
+              ? `${currencyName(cur)}. The currency can't change once records are saved. To hold another currency, add another account.`
+              : foreign
+                ? `${currencyName(cur)}. The balance and its records are kept in ${cur}.`
+                : 'Ringgit. Pick another currency for cash or an account abroad (e.g. CNY, SGD).'}
+          </Muted>
+        </>
+      ) : null}
       {type === 'asset' ? (
         <>
           <Label>Kind of asset</Label>
@@ -314,6 +448,20 @@ const st = themedSheet(() =>
     scanBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.md, minHeight: 36, borderRadius: 18, backgroundColor: colors.primarySoft, marginBottom: 6 },
     scanText: { color: colors.primary, fontWeight: '700' },
     link: { color: colors.primary, fontWeight: '700', marginBottom: space.md, paddingVertical: 4 },
+    rateBox: { marginTop: -space.sm, marginBottom: space.xs, gap: space.xs },
+    rateText: { color: colors.sub, fontSize: 14, fontVariant: ['tabular-nums'] },
+    codeInput: {
+      borderWidth: 1,
+      borderColor: colors.line,
+      borderRadius: radius.md,
+      paddingHorizontal: space.md,
+      paddingVertical: 10,
+      fontSize: 16,
+      color: colors.text,
+      backgroundColor: colors.card,
+      marginBottom: space.sm,
+      letterSpacing: 2,
+    },
     fdBox: { borderWidth: 1, borderColor: colors.line, borderRadius: radius.lg, padding: space.md, marginBottom: space.md, gap: space.sm, backgroundColor: colors.card },
     fdAdd: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.line, borderRadius: radius.lg, padding: space.md, marginBottom: space.md, flexWrap: 'wrap' },
     swatch: { width: 56, height: 36, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },

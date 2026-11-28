@@ -144,9 +144,13 @@ export interface Settings {
 
 export type Plan = { kind: 'ai' } | { kind: 'add' } | { kind: 'review' } | { kind: 'duplicate' } | { kind: 'fail'; reason: string };
 
-/** What to do with one image after the phone read it. */
+/**
+ * What to do with one image after the phone read it. AI runs on its own only for "Always AI" or a build that
+ * can't read on the phone; an image the phone can't read (a transaction list, no total) fails with `canAi`,
+ * and the inbox asks before using AI ("Try AI" / "Read with AI").
+ */
 export function planJob(p: PhoneFacts, s: Settings): Plan {
-  if (s.aiReady && (s.forceAi || s.alwaysAi || !p.ocr || p.looksLikeList)) return { kind: 'ai' };
+  if (s.aiReady && (s.forceAi || s.alwaysAi || !p.ocr)) return { kind: 'ai' };
   if (!p.ocr) return { kind: 'fail', reason: 'Reading needs the app build or AI' };
   if (!p.hasText) return { kind: 'fail', reason: 'No text found' };
   if (p.looksLikeList) return { kind: 'fail', reason: 'A list of transactions needs AI' };

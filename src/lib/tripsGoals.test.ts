@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatForeign, keypadToMinor, rateLabel, summariseTrip, toRm, tripOn, tripStatus } from './trips';
+import { effectiveRate, formatForeign, keypadToMinor, rateLabel, shareLabel, summariseTrip, toRm, tripOn, tripReport, tripStatus } from './trips';
 import { goalProgress, monthsUntil, pickHomeGoal } from './goals';
 
 describe('trips: money', () => {
@@ -50,6 +50,62 @@ describe('trips: dates', () => {
     expect(s.byCategory).toEqual([{ key: 'transport', rm: 10000 }, { key: 'food', rm: 5612 }]);
     expect(s.byDay.map((d) => d.date)).toEqual(['2026-11-20', '2026-11-21']);
     expect(s.budgetUsed).toBeCloseTo(15612 / 300000);
+  });
+});
+
+describe('trips: report', () => {
+  const t = { id: 'j', name: 'Japan', start_date: '2026-11-20', end_date: '2026-11-24', currency: 'JPY', budget: null };
+  const txns = [
+    { id: 'a', amount: 3612, orig_amount: 1200, orig_currency: 'JPY', category_id: 'food', date: '2026-11-20' },
+    { id: 'b', amount: 10000, orig_amount: null, orig_currency: null, category_id: 'transport', date: '2026-11-21' },
+    { id: 'c', amount: 2000, orig_amount: 664, orig_currency: 'JPY', category_id: 'food', date: '2026-11-21' },
+    { id: 'd', amount: 40, orig_amount: 100, orig_currency: 'THB', category_id: null, date: '2026-11-23' },
+  ];
+  const r = tripReport(t, txns, '2026-11-23', 2);
+
+  it('totals, counts and shares by category', () => {
+    expect(r.summary.rm).toBe(15652);
+    expect(r.count).toBe(4);
+    expect(r.byCategory.map((c) => [c.key, c.rm, c.count])).toEqual([
+      ['transport', 10000, 1],
+      ['food', 5612, 2],
+      [null, 40, 1],
+    ]);
+    expect(r.byCategory.reduce((s, c) => s + c.share, 0)).toBeCloseTo(1);
+    expect(shareLabel(r.byCategory[0].share)).toBe('64%');
+    expect(shareLabel(r.byCategory[2].share)).toBe('<1%');
+    expect(shareLabel(0)).toBe('0%');
+  });
+
+  it('lists every trip date, marks days after today, and finds the busiest and no-spend days', () => {
+    expect(r.days.map((d) => [d.date, d.day, d.rm, d.future])).toEqual([
+      ['2026-11-20', 1, 3612, false],
+      ['2026-11-21', 2, 12000, false],
+      ['2026-11-22', 3, 0, false],
+      ['2026-11-23', 4, 40, false],
+      ['2026-11-24', 5, 0, true],
+    ]);
+    expect(r.busiest).toEqual({ date: '2026-11-21', day: 2, rm: 12000 });
+    expect(r.noSpendDays).toBe(1); // the 22nd; the 24th hasn't happened yet
+  });
+
+  it('keeps the biggest records and groups by the currency paid in', () => {
+    expect(r.biggest.map((x) => x.id)).toEqual(['b', 'a']);
+    expect(r.currencies).toEqual([
+      { code: 'MYR', foreign: 10000, rm: 10000, count: 1 },
+      { code: 'JPY', foreign: 1864, rm: 5612, count: 2 },
+      { code: 'THB', foreign: 100, rm: 40, count: 1 },
+    ]);
+    expect(effectiveRate(1864, 'JPY', 5612)).toBeCloseTo(0.030107, 5);
+    expect(effectiveRate(0, 'JPY', 0)).toBeNull();
+  });
+
+  it('handles a trip with no spending', () => {
+    const empty = tripReport(t, [], '2026-11-19');
+    expect(empty.busiest).toBeNull();
+    expect(empty.noSpendDays).toBe(0);
+    expect(empty.days.every((d) => d.future)).toBe(true);
+    expect(empty.currencies).toEqual([]);
   });
 });
 

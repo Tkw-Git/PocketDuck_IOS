@@ -8,6 +8,7 @@ import * as repo from '../db/repo';
 import { aiReady, loadAiConfig, providerName, type AiConfig } from '../services/ai';
 import { aiExtract, existingFor, keepImage, prepareImage, readOnPhone, saveReceiptFor, type AiRead, type PhoneRead, type Prepared } from '../services/scan';
 import { takeCheck, type CheckOrigin } from '../services/checkSession';
+import { imageKey } from '../lib/aiUsage';
 import { notAutoAddedBecause, sureEnough } from '../lib/billFinder';
 import { checkReceipt, findDuplicate, type DraftTxn, type Extract } from '../lib/ocr';
 import { formatMoney, parseAmount, toCents } from '../lib/money';
@@ -97,11 +98,24 @@ export default function CheckBill() {
   const editedExtract = (x: Extract): Extract =>
     x.kind === 'receipt' && items.length ? { ...x, items: items.map((i) => ({ name: i.name.trim() || 'Item', qty: i.qty, amount: i.amount / 100 })) } : x;
 
-  const runAi = async (c: AiConfig, p: Prepared, r: PhoneRead | null) => {
+  /** The phone couldn't read this image: offer AI instead of spending AI credit unasked. */
+  const askAi = (c: AiConfig, p: Prepared, r: PhoneRead) =>
+    Alert.alert(
+      'Read it with AI?',
+      r.bill?.looksLikeList
+        ? "This looks like a list of transactions. The phone can't read each row, but AI can."
+        : "The phone couldn't find a total in this image. AI can try to read it.",
+      [
+        { text: 'Not now', style: 'cancel' },
+        { text: `Use AI (${providerName(c.provider)})`, onPress: () => void runAi(c, p, r) },
+      ],
+    );
+
+  const runAi = async (c: AiConfig, p: Prepared, r: PhoneRead | null, fresh = false) => {
     setPhase('ai');
     setAiError(null);
     try {
-      const res = await aiExtract(db, c, p, r?.ocr?.text ?? null, 'auto');
+      const res = await aiExtract(db, c, p, r?.ocr?.text ?? null, 'auto', fresh);
       setAi(res);
       if (res.extract.kind === 'receipt' && res.drafts[0]) fill(res.drafts[0]);
       if (res.extract.kind === 'receipt') {
@@ -144,11 +158,21 @@ export default function CheckBill() {
       const r = await readOnPhone(db, p);
       setPhone(r);
       if (r.draft) fill(r.draft);
-      const canAi = !aiReady(c) && c.shareMode !== 'ocr';
-      // AI straight away: "Always AI", or this build can't read on the phone (Expo Go / browser).
-      if (canAi && (c.shareMode === 'always' || !r.ocr || r.bill?.looksLikeList)) {
+      // AI already read this same image earlier: load that saved read (free, instant) instead of asking again.
+      if (await repo.getAiCache(db, imageKey(p.base64, 'auto')).catch(() => null)) {
         setPhase('ready');
         return runAi(c, p, r);
+      }
+      const canAi = !aiReady(c) && c.shareMode !== 'ocr';
+      // AI straight away: "Always AI", or this build can't read on the phone (Expo Go / browser).
+      if (canAi && (c.shareMode === 'always' || !r.ocr)) {
+        setPhase('ready');
+        return runAi(c, p, r);
+      }
+      // The phone read it but found no single bill (a transaction list, or no total): ask before using AI.
+      if (canAi && !(r.draft && r.bill?.total && !r.bill.looksLikeList)) {
+        setPhase('ready');
+        return askAi(c, p, r);
       }
       // "Add automatically when sure" (shared images only).
       if (job.origin === 'share' && c.autoAdd && r.bill && r.draft && sureEnough(r.bill, r.known) && open.length) {
@@ -345,6 +369,8 @@ export default function CheckBill() {
           {phase === 'ready' && !ai && origin === 'share' && cfg?.autoAdd && phone?.bill && !phone.bill.looksLikeList && (autoSkip || notAutoAddedBecause(phone.bill, phone.known)) ? (
             <Banner text={(autoSkip ?? notAutoAddedBecause(phone.bill, phone.known))!} />
           ) : null}
+          {ai?.cached ? <Banner text={`Saved AI read of this image${ai.provider ? ` (${providerName(ai.provider)})` : ''}. No AI used this time. Tap Retry to read it again.`} /> : null}
+          {ai?.switchNote ? <Banner text={ai.switchNote} /> : null}
           {ai?.warning ? <Banner kind="warn" text={ai.warning} /> : null}
           {aiError ? <Banner kind="warn" text={aiError} /> : null}
 
@@ -364,6 +390,7 @@ export default function CheckBill() {
               <Label>Account</Label>
               <AccountChips accounts={lk.accounts} value={account} onChange={setAccount} />
               <Button title={`Add ${pick.filter(Boolean).length} transactions?`} icon="checkmark" onPress={addRows} />
+              {cfg && prepared ? <Button title="Retry" icon="refresh" kind="secondary" onPress={() => runAi(cfg, prepared, phone, true)} disabled={phase !== 'ready'} style={{ marginTop: space.sm }} /> : null}
             </Card>
           ) : (
             <Card>
@@ -403,7 +430,7 @@ export default function CheckBill() {
               ) : null}
               {ai && !receipt ? <Text style={{ color: colors.text, fontWeight: '700', marginBottom: space.md }}>Add this as a bill?</Text> : null}
               <Button title={receipt ? 'Use this receipt' : 'Add as bill'} icon="checkmark" onPress={addBill} disabled={phase !== 'ready'} />
-              {receipt && cfg && prepared ? <Button title="Retry" icon="refresh" kind="secondary" onPress={() => runAi(cfg, prepared, phone)} disabled={phase !== 'ready'} style={{ marginTop: space.sm }} /> : null}
+              {receipt && cfg && prepared ? <Button title="Retry" icon="refresh" kind="secondary" onPress={() => runAi(cfg, prepared, phone, true)} disabled={phase !== 'ready'} style={{ marginTop: space.sm }} /> : null}
             </Card>
           )}
 

@@ -1,6 +1,6 @@
 // "Who had it?" — pick Everyone, You, or friends for one receipt item. Typing a new name adds a friend.
 import React, { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
 import { savePerson, type Person } from '../services/splits';
 import { EVERYONE } from '../lib/receiptAssign';
@@ -8,6 +8,7 @@ import { ME, type Who } from '../lib/split';
 import { formatMoney } from '../lib/money';
 import { Button, Icon } from './components';
 import { sheetStyles } from './DateSheet';
+import { useKeyboardHeight } from './keyboard';
 import { colors, radius, space, themedSheet } from './theme';
 
 export function PeoplePickerSheet({
@@ -30,6 +31,9 @@ export function PeoplePickerSheet({
   onClose: () => void;
 }) {
   const db = useSQLiteContext();
+  // The app is edge-to-edge, so Android doesn't resize for the keyboard: lift the sheet above it ourselves.
+  const kb = useKeyboardHeight();
+  const { height: winH } = useWindowDimensions();
   const [q, setQ] = useState('');
   const query = q.trim().toLowerCase();
   const shown = query ? people.filter((p) => p.name.toLowerCase().includes(query)) : people;
@@ -70,9 +74,9 @@ export function PeoplePickerSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+      <View style={{ flex: 1 }}>
         <Pressable style={sheetStyles.backdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[sheetStyles.sheet, { maxHeight: '80%' }]}>
+        <View style={[sheetStyles.sheet, { maxHeight: Math.max(240, (winH - kb) * 0.9), marginBottom: kb }]}>
           <View style={sheetStyles.handle} />
           <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
             <View style={{ flex: 1 }}>
@@ -89,7 +93,7 @@ export function PeoplePickerSheet({
             <Icon name="search" size={18} color={colors.sub} />
             <TextInput value={q} onChangeText={setQ} placeholder="Search or type a new name" placeholderTextColor={colors.faint} style={st.searchInput} returnKeyType="done" onSubmitEditing={() => query && !exact && add()} />
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1 }}>
             {query && !exact ? (
               <Pressable accessibilityRole="button" onPress={add} style={st.row}>
                 <View style={[st.avatar, { backgroundColor: colors.primarySoft }]}>
@@ -105,7 +109,7 @@ export function PeoplePickerSheet({
           </ScrollView>
           <Button title="Done" icon="checkmark" onPress={onClose} style={{ marginTop: space.md }} />
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

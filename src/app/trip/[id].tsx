@@ -88,6 +88,13 @@ export default function TripScreen() {
 
       {txns.length ? (
         <>
+          <Button
+            title="Trip report"
+            icon="bar-chart-outline"
+            kind="secondary"
+            onPress={() => router.push({ pathname: '/trip-report', params: { id: trip.id } })}
+            style={{ marginBottom: space.md }}
+          />
           <Segmented
             value={by}
             onChange={setBy}

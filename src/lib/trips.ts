@@ -1,5 +1,5 @@
 // Trips (pure, unit-tested). A spend abroad keeps its original amount + rate; every total stays in RM.
-import { daysBetween } from './dates';
+import { addDays, daysBetween } from './dates';
 
 /** Currencies offered first (Tkw can type any 3-letter code). Decimals = minor units. */
 export const TRIP_CURRENCIES: { code: string; symbol: string; name: string; decimals: number }[] = [
@@ -107,6 +107,73 @@ export function summariseTrip(t: TripLike & { currency: string; budget: number |
     byDay: [...day.entries()].map(([date, v]) => ({ date, rm: v })).sort((a, b) => a.date.localeCompare(b.date)),
     budgetUsed: t.budget ? rm / t.budget : null,
   };
+}
+
+export interface TripReport<T extends TripTxn> {
+  summary: TripSummary;
+  count: number;
+  /** Biggest first; `share` is 0..1 of the trip total. */
+  byCategory: { key: string | null; rm: number; share: number; count: number }[];
+  /** Every date of the trip, in order. `future` = after today (nothing spent yet). */
+  days: { date: string; day: number; rm: number; count: number; future: boolean }[];
+  busiest: { date: string; day: number; rm: number } | null;
+  /** Trip days up to today with nothing spent. */
+  noSpendDays: number;
+  /** The biggest records in RM, at most `top`. */
+  biggest: T[];
+  /** What was paid in each currency (RM-typed records under "MYR"), with the RM it came to. Biggest RM first. */
+  currencies: { code: string; foreign: number; rm: number; count: number }[];
+}
+
+/** Everything the trip report shows, from the trip's records (already limited to the trip dates). */
+export function tripReport<T extends TripTxn>(t: TripLike & { currency: string; budget: number | null }, txns: T[], today: string, top = 5): TripReport<T> {
+  const summary = summariseTrip(t, txns, today);
+  const total = summary.rm;
+
+  const catCount = new Map<string | null, number>();
+  const dayRm = new Map<string, number>();
+  const dayCount = new Map<string, number>();
+  const cur = new Map<string, { foreign: number; rm: number; count: number }>();
+  for (const x of txns) {
+    catCount.set(x.category_id, (catCount.get(x.category_id) ?? 0) + 1);
+    dayRm.set(x.date, (dayRm.get(x.date) ?? 0) + x.amount);
+    dayCount.set(x.date, (dayCount.get(x.date) ?? 0) + 1);
+    const code = x.orig_currency && x.orig_amount != null ? x.orig_currency.toUpperCase() : 'MYR';
+    const c = cur.get(code) ?? { foreign: 0, rm: 0, count: 0 };
+    c.foreign += code === 'MYR' ? x.amount : x.orig_amount!;
+    c.rm += x.amount;
+    c.count += 1;
+    cur.set(code, c);
+  }
+
+  const days = Array.from({ length: tripLength(t) }, (_, i) => {
+    const date = addDays(t.start_date, i);
+    return { date, day: i + 1, rm: dayRm.get(date) ?? 0, count: dayCount.get(date) ?? 0, future: date > today };
+  });
+  const busiest = days.reduce<TripReport<T>['busiest']>((b, d) => (d.rm > 0 && (!b || d.rm > b.rm) ? { date: d.date, day: d.day, rm: d.rm } : b), null);
+
+  return {
+    summary,
+    count: txns.length,
+    byCategory: summary.byCategory.map((c) => ({ ...c, share: total ? c.rm / total : 0, count: catCount.get(c.key) ?? 0 })),
+    days,
+    busiest,
+    noSpendDays: days.filter((d) => !d.future && d.rm === 0).length,
+    biggest: [...txns].sort((a, b) => b.amount - a.amount || a.date.localeCompare(b.date)).slice(0, top),
+    currencies: [...cur.entries()].map(([code, v]) => ({ code, ...v })).sort((a, b) => b.rm - a.rm),
+  };
+}
+
+/** "36%", "<1%" for a small but real share. */
+export function shareLabel(share: number): string {
+  if (share > 0 && share < 0.005) return '<1%';
+  return `${Math.round(share * 100)}%`;
+}
+
+/** The rate a currency's records actually came to (RM per 1 unit), e.g. after card charges were corrected. */
+export function effectiveRate(foreignMinor: number, code: string, rmSen: number): number | null {
+  const units = foreignMinor / 10 ** currencyInfo(code).decimals;
+  return units > 0 ? rmSen / 100 / units : null;
 }
 
 /** Rate text: "1 JPY = RM 0.0301" */

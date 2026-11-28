@@ -3,14 +3,14 @@
     "name": "PocketDuck",
     "slug": "moneyrecord",
     "scheme": "moneyrecord",
-    "version": "2.4.6",
+    "version": "2.5.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.moneyrecord.app",
-      "buildNumber": "30",
+      "buildNumber": "33",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -24,7 +24,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "versionCode": 30
+      "versionCode": 33
     },
     "web": {
       "favicon": "./assets/favicon.png",

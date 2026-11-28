@@ -1,17 +1,21 @@
 import React from 'react';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { computeNetWorth } from '../services/networth';
 import { TYPE_LABEL, TYPE_ORDER } from '../ui/labels';
 import { Button, Card, Empty, ListRow, Money, Screen, Title } from '../ui/components';
 import { useFocusData } from '../ui/hooks';
 import { bankLogo } from '../ui/BankLogo';
-import { space } from '../ui/theme';
+import { colors, space } from '../ui/theme';
 import { cardColor } from '../lib/banks';
+import { formatCurrency, isForeign } from '../lib/currency';
+import { formatMoney } from '../lib/money';
+import { MASK, useAmountsHidden } from '../ui/privacy';
 
 export default function Accounts() {
   const router = useRouter();
   const { data } = useFocusData((db) => computeNetWorth(db));
+  const hidden = useAmountsHidden();
   if (!data) return <Screen>{null}</Screen>;
   return (
     <Screen>
@@ -23,15 +27,25 @@ export default function Accounts() {
           <View key={type}>
             <Title>{TYPE_LABEL[type]}</Title>
             <Card style={{ paddingVertical: space.xs }}>
-              {list.map(({ account: a, value }) => (
+              {list.map(({ account: a, value, native, currency, rate }) => (
                 <ListRow
                   key={a.id}
                   icon={a.icon}
                   iconColor={cardColor(a)}
                   leading={bankLogo(a)}
                   title={a.name}
-                  subtitle={!a.include_in_networth ? 'Not in net worth' : a.credit_due_day ? `Due day ${a.credit_due_day}` : null}
-                  right={<Money cents={value} colored={value < 0} style={{ fontWeight: '700' }} />}
+                  subtitle={
+                    isForeign(currency) && !hidden
+                      ? `${rate ? `≈ ${formatMoney(value)}` : 'No rate yet'}${a.include_in_networth ? '' : ' · not in net worth'}`
+                      : !a.include_in_networth ? 'Not in net worth' : a.credit_due_day ? `Due day ${a.credit_due_day}` : null
+                  }
+                  right={
+                    isForeign(currency) ? (
+                      <Text style={{ fontWeight: '700', color: native < 0 ? colors.expense : colors.text, fontVariant: ['tabular-nums'] }}>{hidden ? MASK : formatCurrency(native, currency)}</Text>
+                    ) : (
+                      <Money cents={value} colored={value < 0} style={{ fontWeight: '700' }} />
+                    )
+                  }
                   onPress={() => router.push({ pathname: '/account/[id]', params: { id: a.id } })}
                 />
               ))}

@@ -5,7 +5,8 @@ import { merchantKey } from '../lib/merchant';
 import { nestingError } from '../lib/categories';
 import type { DraftTxn } from '../lib/ocr';
 import type { TradeKind } from '../lib/networth';
-import { balanceSql, seedDefaultCategories } from './schema';
+import { balanceSql, nativeBalanceSql, seedDefaultCategories } from './schema';
+import { canHoldCurrency, isForeign, minorToRm, normCode, rmToMinor } from '../lib/currency';
 import { AUTO_COLOR, detectProvider } from '../lib/banks';
 import { notifyDataChanged } from '../lib/dataEvents';
 
@@ -77,6 +78,9 @@ export interface Txn {
   orig_amount?: number | null;
   orig_currency?: string | null;
   fx_rate?: number | null;
+  /** Schema 7: a transfer into an account in another currency — what arrived, in to_currency minor units. */
+  to_amount?: number | null;
+  to_currency?: string | null;
   /** v2.1: created by a repeating record. */
   recurring_id?: string | null;
 }
@@ -136,6 +140,18 @@ export interface SuggestionPayload extends DraftTxn {
   transfer?: { from: string; to: string };
 }
 
+// ---------- saved AI reads ----------
+export async function getAiCache(db: SQLiteDatabase, key: string): Promise<{ provider: string; reply: string } | null> {
+  return (await db.getFirstAsync<{ provider: string; reply: string }>('SELECT provider, reply FROM ai_cache WHERE key = ?', [key])) ?? null;
+}
+export async function putAiCache(db: SQLiteDatabase, key: string, provider: string, reply: string) {
+  await db.runAsync('INSERT OR REPLACE INTO ai_cache (key, provider, reply, created_at) VALUES (?, ?, ?, ?)', [key, provider, reply, new Date().toISOString()]);
+  await db.runAsync('DELETE FROM ai_cache WHERE key NOT IN (SELECT key FROM ai_cache ORDER BY created_at DESC LIMIT 300)');
+}
+export async function dropAiCache(db: SQLiteDatabase, key: string) {
+  await db.runAsync('DELETE FROM ai_cache WHERE key = ?', [key]);
+}
+
 // ---------- settings ----------
 export async function getSetting(db: SQLiteDatabase, key: string): Promise<string | null> {
   const r = await db.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [key]);
@@ -168,7 +184,7 @@ export async function saveAccount(db: SQLiteDatabase, a: Partial<Account> & { na
        maturity_date=excluded.maturity_date,include_in_networth=excluded.include_in_networth,archived=excluded.archived,
        provider=excluded.provider,logo_uri=excluded.logo_uri,updated_at=excluded.updated_at`,
     [
-      id, a.name, a.type, a.asset_class ?? null, a.currency ?? 'MYR', a.opening_balance ?? 0, a.icon ?? iconFor(a.type),
+      id, a.name, a.type, a.asset_class ?? null, canHoldCurrency(a.type) ? normCode(a.currency) : 'MYR', a.opening_balance ?? 0, a.icon ?? iconFor(a.type),
       a.color ?? AUTO_COLOR, a.credit_limit ?? null, a.credit_statement_day ?? null, a.credit_due_day ?? null,
       a.interest_rate ?? null, a.maturity_date ?? null, a.include_in_networth ?? 1, a.sort_order ?? 99, a.archived ?? 0,
       a.provider !== undefined ? a.provider : detectProvider(a.name)?.key ?? null, a.logo_uri ?? null, t, t,
@@ -186,11 +202,28 @@ export function iconFor(type: AccountType): string {
   )[type];
 }
 
-/** Ledger balance per account (opening + flows). For investment accounts this is the uninvested cash. */
+/**
+ * Ledger balance per account (opening + flows), in the account's own currency: RM sen, or minor units of a foreign
+ * account's currency (CNY fen, JPY yen). For investment accounts this is the uninvested cash.
+ */
 export async function accountBalances(db: SQLiteDatabase, asOf?: string): Promise<Map<string, number>> {
   const params = asOf ? [asOf, asOf] : [];
   const rows = await db.getAllAsync<{ id: string; bal: number }>(balanceSql(!!asOf), params);
-  return new Map(rows.map((r) => [r.id, r.bal]));
+  const out = new Map(rows.map((r) => [r.id, r.bal]));
+  const foreign = await db.getAllAsync<{ id: string; currency: string; opening_balance: number }>(
+    "SELECT id, currency, opening_balance FROM accounts WHERE deleted_at IS NULL AND currency <> 'MYR'",
+  );
+  if (!foreign.length) return out;
+  const flows = new Map((await db.getAllAsync<{ id: string; nat: number; rm: number }>(nativeBalanceSql(!!asOf), params)).map((r) => [r.id, r]));
+  const fx = await cachedFx(db);
+  for (const a of foreign) {
+    const f = flows.get(a.id);
+    const rate = fx.get(normCode(a.currency))?.rate_myr;
+    // RM-only rows (written before the rate was known) count at today's rate; none when there is no rate yet.
+    const fromRm = f?.rm && rate ? rmToMinor(f.rm, a.currency, rate) : 0;
+    out.set(a.id, a.opening_balance + (f?.nat ?? 0) + fromRm);
+  }
+  return out;
 }
 
 // ---------- categories ----------
@@ -282,8 +315,62 @@ export async function saveTransaction(db: SQLiteDatabase, x: Omit<Txn, 'id' | 'm
     ],
   );
   if (x.type !== 'transfer' && x.category_id && key) await learnMerchant(db, key, x.category_id);
+  await fillForeignSides(db, id);
   return id;
 }
+/**
+ * Currencies (schema 7): which currency the paying account moved in, its own amount, and for transfers what arrived.
+ * Written by the record screen after saveTransaction; `amount` (RM) is already saved.
+ */
+export async function setTxnCurrency(
+  db: SQLiteDatabase,
+  id: string,
+  x: { currency: string; orig_amount: number | null; orig_currency: string | null; fx_rate: number | null; to_amount: number | null; to_currency: string | null },
+) {
+  await db.runAsync(
+    'UPDATE transactions SET currency = ?, orig_amount = ?, orig_currency = ?, fx_rate = ?, to_amount = ?, to_currency = ?, updated_at = ? WHERE id = ?',
+    [normCode(x.currency), x.orig_amount, x.orig_currency, x.fx_rate, x.to_amount, x.to_currency, now(), id],
+  );
+}
+
+/**
+ * A record saved by a currency-unaware path (repeats, scans, splits, notifications) on an account held in another
+ * currency: add the account's own amount at the cached rate, so CNY 10 stays CNY 10 later.
+ */
+async function fillForeignSides(db: SQLiteDatabase, id: string) {
+  const r = await db.getFirstAsync<{
+    type: TxnType; amount: number; orig_amount: number | null; orig_currency: string | null; to_amount: number | null; to_currency: string | null; cur: string | null; to_cur: string | null;
+  }>(
+    `SELECT t.type, t.amount, t.orig_amount, t.orig_currency, t.to_amount, t.to_currency, a.currency AS cur, b.currency AS to_cur
+       FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN accounts b ON b.id = t.to_account_id WHERE t.id = ?`,
+    [id],
+  );
+  if (!r) return;
+  const from = normCode(r.cur);
+  const to = r.type === 'transfer' && r.to_cur ? normCode(r.to_cur) : null;
+  if (!isForeign(from) && !(to && isForeign(to))) return;
+  const fx = await cachedFx(db);
+  let { orig_amount, orig_currency } = r;
+  let fx_rate: number | null = null;
+  const fromRate = fx.get(from)?.rate_myr;
+  if (isForeign(from) && (orig_currency !== from || orig_amount == null) && fromRate) {
+    orig_amount = rmToMinor(r.amount, from, fromRate);
+    orig_currency = from;
+    fx_rate = fromRate;
+  }
+  let { to_amount, to_currency } = r;
+  const toRate = to ? fx.get(to)?.rate_myr : undefined;
+  if (to && isForeign(to) && !(to_currency === to && to_amount != null) && !(orig_currency === to && orig_amount != null) && toRate) {
+    to_amount = rmToMinor(r.amount, to, toRate);
+    to_currency = to;
+  }
+  if (orig_amount === r.orig_amount && orig_currency === r.orig_currency && to_amount === r.to_amount && to_currency === r.to_currency) return;
+  await db.runAsync(
+    'UPDATE transactions SET currency = ?, orig_amount = ?, orig_currency = ?, fx_rate = COALESCE(?, fx_rate), to_amount = ?, to_currency = ? WHERE id = ?',
+    [from, orig_amount, orig_currency, fx_rate, to_amount, to_currency, id],
+  );
+}
+
 /** v2: trip tag and original currency (set after saveTransaction, which keeps its v1 columns). */
 export async function setTxnTrip(db: SQLiteDatabase, id: string, x: { trip_id: string | null; orig_amount: number | null; orig_currency: string | null; fx_rate: number | null }) {
   await db.runAsync('UPDATE transactions SET trip_id = ?, orig_amount = ?, orig_currency = ?, fx_rate = ?, updated_at = ? WHERE id = ?', [
@@ -300,14 +387,21 @@ export async function deleteTransaction(db: SQLiteDatabase, id: string) {
  * saveTransaction stores amounts unsigned, so this writes its own row. Returns null when nothing changes.
  */
 export async function addAdjustment(db: SQLiteDatabase, accountId: string, delta: number, date: string): Promise<string | null> {
-  const amount = Math.round(delta);
-  if (!amount) return null;
+  const change = Math.round(delta);
+  if (!change) return null;
   const t = now();
   const id = uid();
+  // `delta` is in the account's own currency. A foreign account keeps it in orig_amount and an RM value at the
+  // cached rate in `amount` (0 when there is no rate yet; the balance only reads orig_amount).
+  const acc = await db.getFirstAsync<{ currency: string }>('SELECT currency FROM accounts WHERE id = ?', [accountId]);
+  const code = normCode(acc?.currency);
+  const rate = isForeign(code) ? (await cachedFx(db)).get(code)?.rate_myr ?? null : null;
+  const amount = isForeign(code) ? (rate ? minorToRm(change, code, rate) : 0) : change;
   await db.runAsync(
-    `INSERT INTO transactions (id,type,amount,currency,account_id,to_account_id,category_id,date,time,merchant,merchant_key,note,source,receipt_id,created_at,updated_at)
-     VALUES (?,'adjust',?,'MYR',?,NULL,NULL,?,NULL,'Balance adjustment','',NULL,'manual',NULL,?,?)`,
-    [id, amount, accountId, date, t, t],
+    `INSERT INTO transactions (id,type,amount,currency,account_id,to_account_id,category_id,date,time,merchant,merchant_key,note,source,receipt_id,
+       orig_amount,orig_currency,fx_rate,created_at,updated_at)
+     VALUES (?,'adjust',?,?,?,NULL,NULL,?,NULL,'Balance adjustment','',NULL,'manual',NULL,?,?,?,?,?)`,
+    [id, amount, code, accountId, date, isForeign(code) ? change : null, isForeign(code) ? code : null, rate, t, t],
   );
   return id;
 }
@@ -320,18 +414,31 @@ export async function accountSeries(db: SQLiteDatabase, accountId: string, days 
     const rows = await balanceEntries(db, accountId);
     return rows.slice(0, days).reverse().map((r) => r.value);
   }
-  const [cur] = await db.getAllAsync<{ bal: number }>(`SELECT bal FROM (${balanceSql(false)}) WHERE id = ?`, [accountId]);
+  const foreign = isForeign(acc.currency);
   const start = new Date(new Date(end + 'T00:00:00Z').getTime() - (days - 1) * 86400000).toISOString().slice(0, 10);
-  // Net movement per day, walked back from today's balance.
-  const flows = await db.getAllAsync<{ date: string; d: number }>(
-    `SELECT date, SUM(CASE WHEN type IN ('income','settle') THEN amount WHEN type IN ('expense','transfer','lend') THEN -amount WHEN type='adjust' THEN amount ELSE 0 END) AS d
-       FROM transactions WHERE account_id = ? AND deleted_at IS NULL AND date > ? GROUP BY date
-     UNION ALL
-     SELECT date, SUM(amount) AS d FROM transactions WHERE to_account_id = ? AND type='transfer' AND deleted_at IS NULL AND date > ? GROUP BY date`,
-    [accountId, start, accountId, start],
-  );
+  // Net movement per day, walked back from today's balance. A foreign account walks its own currency.
+  const flows = foreign
+    ? await db.getAllAsync<{ date: string; d: number }>(
+        `SELECT date, SUM(CASE WHEN type IN ('income','settle','adjust') THEN orig_amount WHEN type IN ('expense','transfer','lend') THEN -orig_amount ELSE 0 END) AS d
+           FROM transactions WHERE account_id = ? AND orig_currency = ? AND orig_amount IS NOT NULL AND deleted_at IS NULL AND date > ? GROUP BY date
+         UNION ALL
+         SELECT date, SUM(CASE WHEN to_amount IS NOT NULL THEN to_amount ELSE orig_amount END) AS d FROM transactions
+          WHERE to_account_id = ? AND type='transfer' AND deleted_at IS NULL AND date > ?
+            AND ((to_amount IS NOT NULL AND to_currency = ?) OR (to_amount IS NULL AND orig_currency = ? AND orig_amount IS NOT NULL)) GROUP BY date`,
+        [accountId, acc.currency, start, accountId, start, acc.currency, acc.currency],
+      )
+    : await db.getAllAsync<{ date: string; d: number }>(
+        `SELECT date, SUM(CASE WHEN type IN ('income','settle') THEN amount WHEN type IN ('expense','transfer','lend') THEN -amount WHEN type='adjust' THEN amount ELSE 0 END) AS d
+           FROM transactions WHERE account_id = ? AND deleted_at IS NULL AND date > ? GROUP BY date
+         UNION ALL
+         SELECT date, SUM(amount) AS d FROM transactions WHERE to_account_id = ? AND type='transfer' AND deleted_at IS NULL AND date > ? GROUP BY date`,
+        [accountId, start, accountId, start],
+      );
   const byDay = new Map<string, number>();
   for (const f of flows) byDay.set(f.date, (byDay.get(f.date) ?? 0) + f.d);
+  const cur = foreign
+    ? { bal: (await accountBalances(db)).get(accountId) }
+    : (await db.getAllAsync<{ bal: number }>(`SELECT bal FROM (${balanceSql(false)}) WHERE id = ?`, [accountId]))[0];
   let bal = cur?.bal ?? acc.opening_balance;
   // Future-dated rows are in the current balance but not in "today".
   for (const [d, v] of byDay) if (d > end) bal -= v;
@@ -686,7 +793,7 @@ export const BACKUP_TABLES = [
   'recurring',
 ] as const;
 
-export const LOCAL_DATA_TABLES = [...BACKUP_TABLES, 'notif_log', 'scan_jobs'] as const;
+export const LOCAL_DATA_TABLES = [...BACKUP_TABLES, 'notif_log', 'scan_jobs', 'ai_cache'] as const;
 
 export async function clearUserRecords(db: SQLiteDatabase) {
   await db.withTransactionAsync(async () => {

@@ -54,9 +54,15 @@ export async function deleteTrip(db: SQLiteDatabase, id: string) {
   });
 }
 
+/**
+ * The trip's spending: records tagged to it and dated inside its From–To dates. A record moved to another
+ * date, or left outside when the trip is shortened, keeps its tag but no longer counts.
+ */
 export function tripTransactions(db: SQLiteDatabase, id: string): Promise<Txn[]> {
   return db.getAllAsync<Txn>(
-    "SELECT * FROM transactions WHERE trip_id = ? AND deleted_at IS NULL AND type = 'expense' ORDER BY date DESC, COALESCE(time,'') DESC",
+    `SELECT t.* FROM transactions t JOIN trips p ON p.id = t.trip_id
+      WHERE t.trip_id = ? AND t.deleted_at IS NULL AND t.type = 'expense' AND t.date BETWEEN p.start_date AND p.end_date
+      ORDER BY t.date DESC, COALESCE(t.time,'') DESC`,
     [id],
   );
 }

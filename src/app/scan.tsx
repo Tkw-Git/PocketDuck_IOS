@@ -13,6 +13,8 @@ import { AccountChips } from '../ui/pickers';
 import { useFocusData } from '../ui/hooks';
 import { colors, space } from '../ui/theme';
 
+const MAX_PICK = 5;
+
 export default function Scan() {
   const router = useRouter();
   const [account, setAccount] = useState<string | null>(null);
@@ -25,11 +27,11 @@ export default function Scan() {
 
   const setUp = (msg: string) => Alert.alert('Set up AI scanning', msg, [{ text: 'Cancel', style: 'cancel' }, { text: 'Open settings', onPress: () => router.push('/settings') }]);
 
-  /** Receipts: one image -> "Check bill" (read on the phone, AI on request). */
-  const receipt = async (source: 'camera' | 'library') => {
+  /** Camera: one receipt -> "Check bill" (read on the phone first; AI only if you agree). */
+  const camera = async () => {
     if (!onPhone && data?.notReady) return setUp(data.notReady);
     if (acc) await repo.setSetting(db, 'last_account', acc);
-    if (source === 'camera' && scannerAvailable()) {
+    if (scannerAvailable()) {
       try {
         const uri = await scanDocument();
         if (!uri) return;
@@ -39,31 +41,33 @@ export default function Scan() {
         // fall back to the plain camera below
       }
     }
-    const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1, exif: false };
-    let res: ImagePicker.ImagePickerResult;
-    if (source === 'camera') {
-      const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm.granted) return Alert.alert('Camera', 'Allow camera access to scan receipts.');
-      expectExternal();
-      res = await ImagePicker.launchCameraAsync(opts);
-    } else {
-      expectExternal();
-      res = await ImagePicker.launchImageLibraryAsync(opts);
-    }
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) return Alert.alert('Camera', 'Allow camera access to scan receipts.');
+    expectExternal();
+    const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, exif: false });
     if (res.canceled || !res.assets?.length) return;
     const a = res.assets[0];
-    openCheck({ uri: a.uri, width: a.width, height: a.height }, source === 'camera' ? 'camera' : 'gallery');
+    openCheck({ uri: a.uri, width: a.width, height: a.height }, 'camera');
     router.push('/check');
   };
 
-  /** Screenshots: up to 5 -> AI -> Review queue. */
-  const screenshots = async () => {
-    if (data?.notReady) return setUp(`Screenshots with many rows need AI. ${data.notReady}`);
+  /**
+   * Gallery: receipts and e-wallet / bank screenshots alike, up to 5. Every image is read on the phone first;
+   * when the phone can't read one (a transaction list, no total), the user is asked before AI is used.
+   * One image opens "Check bill"; several go to the Scan inbox, one progress row each.
+   */
+  const gallery = async () => {
+    if (!onPhone && data?.notReady) return setUp(data.notReady);
+    if (acc) await repo.setSetting(db, 'last_account', acc);
     expectExternal();
-    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, allowsMultipleSelection: true, selectionLimit: 5, exif: false });
+    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, allowsMultipleSelection: true, selectionLimit: MAX_PICK, exif: false });
     if (res.canceled || !res.assets?.length) return;
-    // Each screenshot gets its own progress row in the Scan inbox; results wait in the Review queue.
-    const batch = await enqueue(db, res.assets.map((a) => ({ uri: a.uri, width: a.width, height: a.height })), 'screenshot', { forceAi: true });
+    const images = res.assets.slice(0, MAX_PICK).map((a) => ({ uri: a.uri, width: a.width, height: a.height }));
+    if (images.length === 1) {
+      openCheck(images[0], 'gallery');
+      return router.push('/check');
+    }
+    const batch = await enqueue(db, images, 'gallery');
     router.push({ pathname: '/inbox', params: { batch } });
   };
 
@@ -88,7 +92,7 @@ export default function Scan() {
   return (
     <Screen>
       {onPhone ? (
-        <Banner text={`Receipts are read on this phone for free.${data.notReady ? '' : ` "Scan with AI" (${providerName(data.cfg.provider)}) is there when you need items or SST.`}`} />
+        <Banner text={`Images are read on this phone for free.${data.notReady ? '' : data.cfg.shareMode === 'always' ? ` AI (${providerName(data.cfg.provider)}) then reads every image (Always AI).` : ` AI (${providerName(data.cfg.provider)}) only runs when you say so.`}`} />
       ) : data.notReady ? (
         <Banner kind="warn" text={data.notReady} onPress={() => router.push('/settings')} />
       ) : null}
@@ -99,32 +103,21 @@ export default function Scan() {
 
       <Card>
         <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'center', marginBottom: space.md }}>
-          <Icon name="receipt-outline" size={28} color={colors.primary} />
+          <Icon name="scan-outline" size={28} color={colors.primary} />
           <View style={{ flex: 1 }}>
-            <Title>Receipt</Title>
+            <Title>Receipt or screenshot</Title>
             <Muted>
-              {onPhone ? 'Finds the total, date and shop on your phone, free and offline. ' : ''}
-              {scannerAvailable() ? 'The camera crops and flattens the receipt for you.' : 'Reads merchant, items, service charge, SST and total.'}
+              {onPhone ? 'Read on your phone first, free and offline. ' : ''}
+              {`Gallery takes receipts and TNG, GrabPay, ShopeePay, Boost or bank screenshots, up to ${MAX_PICK} at once.`}
+              {data.notReady || data.cfg.shareMode === 'always' ? '' : " If the phone can't read one, you're asked before AI is used."}
             </Muted>
           </View>
         </View>
         <View style={{ flexDirection: 'row', gap: space.sm }}>
-          <Button title="Camera" icon="camera" style={{ flex: 1 }} onPress={() => receipt('camera')} />
-          <Button title="Gallery" icon="images" kind="secondary" style={{ flex: 1 }} onPress={() => receipt('library')} />
+          <Button title="Camera" icon="camera" style={{ flex: 1 }} onPress={camera} />
+          <Button title="Gallery" icon="images" kind="secondary" style={{ flex: 1 }} onPress={gallery} />
         </View>
       </Card>
-
-      <Card>
-        <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'center', marginBottom: space.md }}>
-          <Icon name="phone-portrait-outline" size={28} color={colors.transfer} />
-          <View style={{ flex: 1 }}>
-            <Title>E-wallet / bank screenshot</Title>
-            <Muted>One screenshot of TNG, GrabPay, ShopeePay, Boost, MAE or CIMB history becomes many transactions. Up to 5 at once. Uses AI. You see each one being read, then check them in the Review queue.</Muted>
-          </View>
-        </View>
-        <Button title="Choose screenshots" icon="images" onPress={screenshots} />
-      </Card>
-
 
       <Muted style={{ marginTop: space.lg, fontSize: 12 }}>
         Tip: share a receipt photo or screenshot from Gallery, WhatsApp or your e-wallet straight to PocketDuck.

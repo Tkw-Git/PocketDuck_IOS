@@ -114,16 +114,33 @@ export async function coingeckoPrices(ids: string[]): Promise<Map<string, { myr:
   return out;
 }
 
-/** 1 unit of `code` in MYR. Frankfurter (ECB) first, Yahoo as fallback. */
+/**
+ * Free, keyless daily rates for 200+ currencies (the source Pip uses), with a mirror: 1 MYR in each currency.
+ * Covers what the ECB list lacks (TWD, VND …) and works from the browser, where Yahoo is blocked.
+ */
+export const CURRENCY_API_URLS = [
+  'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/myr.min.json',
+  'https://latest.currency-api.pages.dev/v1/currencies/myr.min.json',
+];
+
+/** 1 unit of `code` in MYR. Frankfurter (ECB) first, then the free currency API, Yahoo last. */
 export async function fxToMyr(code: string): Promise<number> {
   const c = code.toUpperCase();
   if (c === 'MYR') return 1;
   try {
     const j = await getJson(`https://api.frankfurter.dev/v1/latest?base=${c}&symbols=MYR`);
     const r = j?.rates?.MYR;
-    if (typeof r === 'number') return r;
+    if (typeof r === 'number' && r > 0) return r;
   } catch {
     // fall through
+  }
+  for (const url of CURRENCY_API_URLS) {
+    try {
+      const per = (await getJson(url))?.myr?.[c.toLowerCase()];
+      if (typeof per === 'number' && per > 0) return 1 / per;
+    } catch {
+      // try the mirror
+    }
   }
   const y = await yahooQuote(`${c}MYR=X`);
   return y.price;

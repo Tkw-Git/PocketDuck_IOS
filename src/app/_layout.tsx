@@ -73,10 +73,12 @@ function AppStack() {
       <Stack.Screen name="split" options={{ title: 'Split bill' }} />
       <Stack.Screen name="people" options={{ title: 'Split & debts' }} />
       <Stack.Screen name="person/[id]" options={{ title: 'Person' }} />
+      <Stack.Screen name="payment-qr" options={{ title: 'Payment QR' }} />
       <Stack.Screen name="bank-notifications" options={{ title: 'Bank notifications' }} />
       <Stack.Screen name="trips" options={{ title: 'Trips' }} />
       <Stack.Screen name="trip/[id]" options={{ title: 'Trip' }} />
       <Stack.Screen name="trip-edit" options={{ title: 'Trip' }} />
+      <Stack.Screen name="trip-report" options={{ title: 'Trip report' }} />
       <Stack.Screen name="goals" options={{ title: 'Savings goals' }} />
       <Stack.Screen name="goal/[id]" options={{ title: 'Goal' }} />
       <Stack.Screen name="goal-edit" options={{ title: 'Goal' }} />

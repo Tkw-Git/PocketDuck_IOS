@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { DEFAULT_CATEGORIES, MIGRATIONS, SCHEMA_VERSION, balanceSql } from './schema';
+import { DEFAULT_CATEGORIES, MIGRATIONS, SCHEMA_VERSION, balanceSql, nativeBalanceSql } from './schema';
 import { clearUserRecords, LOCAL_DATA_TABLES } from './repo';
 
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
@@ -141,6 +141,52 @@ describe('migration V6 (bank notification sources)', () => {
       .toEqual([{ account_id: 'ryt-card', enabled: 0 }, { account_id: 'ryt-savings', enabled: 1 }]);
     expect(db.prepare('SELECT account_id,enabled FROM notif_apps WHERE package = ?').get('com.maybank2u.life'))
       .toEqual({ account_id: '', enabled: 0 });
+  });
+});
+
+describe('migration V7 (currencies, one per account)', () => {
+  it('keeps RM data and balances, and keeps a foreign account in its own currency', () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(7);
+    const db = new DatabaseSync(':memory:');
+    for (const m of MIGRATIONS.slice(0, 6)) db.exec(m);
+    db.prepare("INSERT INTO accounts (id,name,type,opening_balance,created_at,updated_at) VALUES ('cash','Cash','cash',5000,?,?)").run(T, T);
+    db.prepare("INSERT INTO accounts (id,name,type,opening_balance,created_at,updated_at) VALUES ('mbb','Maybank','bank',100000,?,?)").run(T, T);
+    const t = db.prepare('INSERT INTO transactions (id,type,amount,account_id,to_account_id,category_id,date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    t.run('t1', 'expense', 1200, 'cash', null, 'food', '2026-11-20', T, T);
+    t.run('t2', 'transfer', 5000, 'mbb', 'cash', null, '2026-11-21', T, T);
+    const rm = () => Object.fromEntries((db.prepare(balanceSql(false)).all() as { id: string; bal: number }[]).map((r) => [r.id, r.bal]));
+    const before = rm();
+
+    db.exec(MIGRATIONS[6]);
+
+    expect(rm()).toEqual(before);
+    expect(db.prepare("SELECT currency FROM accounts WHERE id='cash'").get()).toEqual({ currency: 'MYR' });
+    expect(db.prepare("SELECT currency, to_amount, to_currency FROM transactions WHERE id='t2'").get()).toEqual({ currency: 'MYR', to_amount: null, to_currency: null });
+    // No foreign accounts yet: nothing for the own-currency query.
+    expect(db.prepare(nativeBalanceSql(false)).all()).toEqual([]);
+
+    // Cash CNY starts at CNY 10.00; RM 100 is changed into CNY 150; CNY 5 spent; one RM-only row (RM 3.10) from a repeat.
+    db.prepare("INSERT INTO accounts (id,name,type,currency,opening_balance,created_at,updated_at) VALUES ('cny','Cash CNY','cash','CNY',1000,?,?)").run(T, T);
+    db.prepare(
+      `INSERT INTO transactions (id,type,amount,currency,account_id,to_account_id,date,to_amount,to_currency,created_at,updated_at)
+       VALUES ('x1','transfer',10000,'MYR','cash','cny','2026-11-22',15000,'CNY',?,?)`,
+    ).run(T, T);
+    db.prepare(
+      `INSERT INTO transactions (id,type,amount,currency,account_id,category_id,date,orig_amount,orig_currency,fx_rate,created_at,updated_at)
+       VALUES ('x2','expense',310,'CNY','cny','food','2026-11-23',500,'CNY',0.62,?,?)`,
+    ).run(T, T);
+    db.prepare("INSERT INTO transactions (id,type,amount,account_id,category_id,date,created_at,updated_at) VALUES ('x3','expense',310,'cny','food','2026-11-24',?,?)").run(T, T);
+    db.prepare(
+      `INSERT INTO transactions (id,type,amount,currency,account_id,date,orig_amount,orig_currency,created_at,updated_at)
+       VALUES ('x4','adjust',-62,'CNY','cny','2026-11-24',-100,'CNY',?,?)`,
+    ).run(T, T);
+
+    // The RM account loses RM 100; the CNY account moves in CNY only.
+    expect(rm().cash).toBe(before.cash - 10000);
+    expect(db.prepare(nativeBalanceSql(false)).all()).toEqual([{ id: 'cny', nat: 15000 - 500 - 100, rm: -310 }]);
+    expect(db.prepare(nativeBalanceSql(true)).all('2026-11-22', '2026-11-22')).toEqual([{ id: 'cny', nat: 15000, rm: 0 }]);
+    // Spending stays in RM for every account.
+    expect(db.prepare("SELECT SUM(amount) AS s FROM transactions WHERE type='expense' AND deleted_at IS NULL").get()).toEqual({ s: 1200 + 310 + 310 });
   });
 });
 
