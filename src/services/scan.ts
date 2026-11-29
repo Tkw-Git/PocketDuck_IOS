@@ -52,6 +52,17 @@ export function keepImage(uri: string): string | null {
   }
 }
 
+/** Delete a kept scan image from the phone (only files in the app's own `scans` folder). */
+export function dropImage(uri: string | null) {
+  if (!uri || !uri.includes('/scans/')) return;
+  try {
+    const f = new File(uri);
+    if (f.exists) f.delete();
+  } catch {
+    // already gone
+  }
+}
+
 export interface PhoneRead {
   ocr: OcrResult | null; // null = no ML Kit in this build
   bill: BillGuess | null;
@@ -135,6 +146,10 @@ export async function saveReceiptFor(db: SQLiteDatabase, imageUri: string | null
       items: extract.items.map((i) => ({ name: i.name, qty: i.qty, amount: toCents(i.amount) })),
     });
   }
+  if (extract?.kind === 'screenshot') {
+    // E-wallet / bank screenshot: keep the image (and that AI read it) so it shows in Receipt history.
+    return repo.saveReceipt(db, { imageUri, raw: { kind: 'screenshot' }, merchant: null, subtotal: null, service: null, tax: null, discount: null, total: null, items: [] });
+  }
   return repo.saveReceipt(db, { imageUri, raw: { ocr: ocrText }, merchant: null, subtotal: null, service: null, tax: null, discount: null, total, items: [] });
 }
 
@@ -190,7 +205,7 @@ export async function scanToReview(
   if (!drafts.length) return { batchId: null, count: 0, duplicates: 0, warning: 'No transactions found in this image.' };
 
   const imageUri = keepImage(prepared.uri);
-  const receiptId = extract?.kind === 'screenshot' ? null : await saveReceiptFor(db, imageUri, extract, phone.ocr?.text ?? null, drafts[0].amount);
+  const receiptId = await saveReceiptFor(db, imageUri, extract, phone.ocr?.text ?? null, drafts[0].amount);
   const existing = await existingFor(db, drafts);
   let duplicates = 0;
   const items = drafts.map((d) => {

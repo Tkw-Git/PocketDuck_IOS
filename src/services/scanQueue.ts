@@ -191,7 +191,7 @@ async function runJob(db: SQLiteDatabase, job: ScanJob) {
         const r = await aiExtract(db, cfg, prepared, phone.ocr?.text ?? null, 'auto');
         if (!r.drafts.length) return finish(db, job.id, 'failed', { ...base, reason: 'AI found no transactions' });
         const imageUri = keepImage(prepared.uri);
-        const receiptId = r.extract.kind === 'screenshot' ? null : await saveReceiptFor(db, imageUri, r.extract, phone.ocr?.text ?? null, r.drafts[0].amount);
+        const receiptId = await saveReceiptFor(db, imageUri, r.extract, phone.ocr?.text ?? null, r.drafts[0].amount);
         const existing = await existingFor(db, r.drafts);
         const batch = await repo.addSuggestions(
           db,

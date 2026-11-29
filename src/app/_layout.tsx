@@ -53,6 +53,7 @@ function AppStack() {
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="txn/[id]" options={{ title: 'Transaction', presentation: 'modal' }} />
       <Stack.Screen name="review" options={{ title: 'Review queue' }} />
+      <Stack.Screen name="receipts" options={{ title: 'Receipts' }} />
       <Stack.Screen name="accounts" options={{ title: 'Accounts' }} />
       <Stack.Screen name="account/[id]" options={{ title: 'Account' }} />
       <Stack.Screen name="categories" options={{ title: 'Categories' }} />

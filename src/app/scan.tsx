@@ -119,6 +119,8 @@ export default function Scan() {
         </View>
       </Card>
 
+      <Button title="Receipt history" icon="receipt-outline" kind="secondary" style={{ marginTop: space.md }} onPress={() => router.push('/receipts')} />
+
       <Muted style={{ marginTop: space.lg, fontSize: 12 }}>
         Tip: share a receipt photo or screenshot from Gallery, WhatsApp or your e-wallet straight to PocketDuck.
       </Muted>

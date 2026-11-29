@@ -588,6 +588,43 @@ export function getReceipt(db: SQLiteDatabase, id: string) {
   );
 }
 
+/**
+ * Receipt history: every kept scan image (receipt or e-wallet screenshot) with the saved records taken from it,
+ * newest first. One row per image; a screenshot list can hold several records.
+ */
+export function listReceiptPhotos(db: SQLiteDatabase) {
+  // An AI read saves the model's extract (it has "kind"); a free phone read saves only { ocr }.
+  // SQLite takes the bare columns (merchant, amount, ...) from the row holding MAX(t.date).
+  return db.getAllAsync<{
+    receipt_id: string; txn_id: string; image_uri: string; merchant: string; amount: number; currency: string; date: string; type: TxnType;
+    ai: number; screenshot: number; items: number; txns: number;
+  }>(
+    `SELECT r.id AS receipt_id, t.id AS txn_id, r.image_uri, t.merchant, t.amount, t.currency, MAX(t.date) AS date, t.type,
+            CASE WHEN r.raw_json LIKE '%"kind"%' THEN 1 ELSE 0 END AS ai,
+            CASE WHEN r.raw_json LIKE '%"screenshot"%' THEN 1 ELSE 0 END AS screenshot,
+            (SELECT COUNT(*) FROM receipt_items i WHERE i.receipt_id = r.id AND i.deleted_at IS NULL) AS items,
+            COUNT(t.id) AS txns
+       FROM transactions t JOIN receipts r ON r.id = t.receipt_id
+      WHERE t.deleted_at IS NULL AND r.image_uri IS NOT NULL AND r.image_uri <> ''
+      GROUP BY r.id
+      ORDER BY date DESC, MAX(r.created_at) DESC`,
+  );
+}
+
+/** Forget a kept scan image (the records, items and totals stay). Returns the old file to delete. */
+export async function clearReceiptPhoto(db: SQLiteDatabase, receiptId: string): Promise<string | null> {
+  const row = await db.getFirstAsync<{ image_uri: string | null }>('SELECT image_uri FROM receipts WHERE id = ?', [receiptId]);
+  if (!row) return null;
+  await db.runAsync('UPDATE receipts SET image_uri = NULL, updated_at = ? WHERE id = ?', [now(), receiptId]);
+  return row.image_uri;
+}
+
+/** Delete every saved record taken from one scan image (Receipt history → Delete → with transactions). */
+export async function deleteTransactionsForReceipt(db: SQLiteDatabase, receiptId: string) {
+  const t = now();
+  await db.runAsync('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE receipt_id = ? AND deleted_at IS NULL', [t, t, receiptId]);
+}
+
 export async function addSuggestions(
   db: SQLiteDatabase,
   source: string,

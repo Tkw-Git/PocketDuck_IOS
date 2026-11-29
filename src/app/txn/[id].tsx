@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Animated, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -88,6 +88,8 @@ export default function TxnEditor() {
   const [note, setNote] = useState('');
   const [existing, setExisting] = useState<repo.Txn | null>(null);
   const [items, setItems] = useState<{ id: string; name: string; qty: number; amount: number }[]>([]);
+  const [photo, setPhoto] = useState<string | null>(null); // the scanned receipt image kept with this record
+  const [photoOpen, setPhotoOpen] = useState(false);
   const [memory, setMemory] = useState<Map<string, string>>(new Map());
   const [sheet, setSheet] = useState<'date' | 'account' | 'to' | 'merchant' | null>(null);
   // Phone keyboard is up (note field): hide our keypad and lift the bottom panel above the keyboard.
@@ -141,7 +143,10 @@ export default function TxnEditor() {
       setNote(t.note ?? '');
       // A saved foreign amount (¥3000) is put back on the keypad by the trip effect below, only once it knows
       // this date's trip still uses that currency. Until then the keypad holds the saved RM amount.
-      if (t.receipt_id) setItems(await repo.receiptItems(db, t.receipt_id));
+      if (t.receipt_id) {
+        setItems(await repo.receiptItems(db, t.receipt_id));
+        setPhoto((await repo.getReceipt(db, t.receipt_id))?.image_uri ?? null);
+      }
     })();
   }, [db, id, isNew]);
 
@@ -390,6 +395,16 @@ export default function TxnEditor() {
 
       {/* Top: category grid, or From/To for transfers */}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingTop: space.sm }} keyboardShouldPersistTaps="handled">
+        {photo ? (
+          <Pressable accessibilityRole="imagebutton" accessibilityLabel="Receipt photo. Open full screen" onPress={() => setPhotoOpen(true)} style={st.photoRow}>
+            <Image source={{ uri: photo }} style={st.photo} resizeMode="cover" onError={() => setPhoto(null)} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Receipt photo</Text>
+              <Muted style={{ fontSize: 12 }}>Tap to view full screen</Muted>
+            </View>
+            <Icon name="expand-outline" size={20} color={colors.primary} />
+          </Pressable>
+        ) : null}
         {locked ? (
           <Muted style={{ marginBottom: space.md }}>
             {inSplit ? 'Part of a split bill. See More → Split & debts.' : 'Created by a trade. Edit the trade on the holding screen instead.'}
@@ -469,6 +484,15 @@ export default function TxnEditor() {
           </View>
         ) : null}
       </ScrollView>
+
+      <Modal visible={photoOpen && !!photo} transparent animationType="fade" onRequestClose={() => setPhotoOpen(false)}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close receipt photo" onPress={() => setPhotoOpen(false)} style={st.viewer}>
+          {photo ? <Image source={{ uri: photo }} style={{ width: '100%', height: '100%' }} resizeMode="contain" /> : null}
+          <View style={[st.viewerClose, { top: insets.top + space.md }]}>
+            <Icon name="close" size={22} color="#fff" />
+          </View>
+        </Pressable>
+      </Modal>
 
       {/* Bottom panel: chips, amount, note, keypad, buttons */}
       <View style={[st.panel, { paddingBottom: typing && !sheet ? kb + space.md : Math.max(insets.bottom, space.md) }]}>
@@ -646,6 +670,10 @@ const st = themedSheet(() =>
   accLabel: { fontSize: 12, color: colors.sub, fontWeight: '600' },
   accName: { fontSize: 17, color: colors.text, fontWeight: '700' },
   items: { marginTop: space.lg, backgroundColor: colors.card, borderRadius: radius.lg, padding: space.lg },
+  photoRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, backgroundColor: colors.card, borderRadius: radius.lg, padding: space.sm, marginBottom: space.md },
+  photo: { width: 56, height: 72, borderRadius: radius.sm, backgroundColor: colors.line },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', justifyContent: 'center', alignItems: 'center', padding: space.md },
+  viewerClose: { position: 'absolute', right: space.md, width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
   panel: {
     backgroundColor: colors.card,
     borderTopLeftRadius: radius.lg + 6,

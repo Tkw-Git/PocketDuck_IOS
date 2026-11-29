@@ -265,11 +265,14 @@ export default function CheckBill() {
       return false;
     }
     const ids: string[] = [];
+    // One saved image for the whole screenshot, linked to every row taken from it.
+    const imageUri = prepared ? keepImage(prepared.uri) : null;
+    const receiptId = imageUri ? await saveReceiptFor(db, imageUri, ai.extract, null, 0) : null;
     for (const d of rows) {
       ids.push(
         await repo.saveTransaction(db, {
           type: d.type, amount: d.amount, account_id: account, to_account_id: null, category_id: d.categoryId,
-          date: d.date, time: d.time, merchant: d.merchant, note: d.method, source: 'screenshot', receipt_id: null,
+          date: d.date, time: d.time, merchant: d.merchant, note: d.method, source: 'screenshot', receipt_id: receiptId,
         }),
       );
     }
@@ -282,11 +285,12 @@ export default function CheckBill() {
   const later = saving.wrap(async (): Promise<boolean> => {
     const drafts = ai?.extract.kind === 'screenshot' ? ai.drafts.filter((_, i) => pick[i]) : [formDraftLoose()];
     const imageUri = prepared ? keepImage(prepared.uri) : null;
+    const receiptId = imageUri ? await saveReceiptFor(db, imageUri, ai ? editedExtract(ai.extract) : null, phone?.ocr?.text ?? null, drafts[0]?.amount ?? 0) : null;
     const existing = await existingFor(db, drafts);
     await repo.addSuggestions(
       db,
       ai?.extract.kind ?? 'receipt',
-      drafts.map((d) => ({ payload: { ...d, accountId: account, warning: ai?.warning ?? phone?.bill?.notes.join(' ') ?? null }, duplicateOf: findDuplicate(d, existing) })),
+      drafts.map((d) => ({ payload: { ...d, accountId: account, receiptId, warning: ai?.warning ?? phone?.bill?.notes.join(' ') ?? null }, duplicateOf: findDuplicate(d, existing) })),
       imageUri,
     );
     router.replace('/review');

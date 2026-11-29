@@ -10,7 +10,7 @@ import Constants from 'expo-constants';
 // From app.json (expo.version), so the screen always matches the installed build.
 const APP_VERSION = Constants.expoConfig?.version ?? '';
 
-type Path = '/accounts' | '/categories' | '/budgets' | '/review' | '/settings' | '/import-export' | '/people' | '/trips' | '/goals' | '/recurring';
+type Path = '/accounts' | '/categories' | '/budgets' | '/review' | '/receipts' | '/settings' | '/import-export' | '/people' | '/trips' | '/goals' | '/recurring';
 
 export default function More() {
   const router = useRouter();
@@ -63,6 +63,7 @@ export default function More() {
           right={chevron}
           onPress={go('/review')}
         />
+        <ListRow icon="receipt" iconColor={colors.expense} title="Receipts" subtitle="Photos of the receipts you scanned" right={chevron} onPress={go('/receipts')} />
         <ListRow icon="swap-vertical" iconColor={colors.primary} title="Import & export" subtitle="CSV, Excel and backups" right={chevron} onPress={go('/import-export')} />
       </Card>
 
