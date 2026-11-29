@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Animated, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { goBack } from '../../ui/nav';
@@ -10,7 +10,7 @@ import { centsToKeypad, formatKeypad, hasOperator, keypadCents } from '../../lib
 import { normaliseDate, nowTime, shortDate, today } from '../../lib/dates';
 import { merchantKey } from '../../lib/merchant';
 import { Icon, Label, Muted } from '../../ui/components';
-import { AmountField, KeypadGrid, SumPreview, useShake } from '../../ui/AmountKeypad';
+import { AmountField, amountFontSize, KeypadGrid, SumPreview, useShake } from '../../ui/AmountKeypad';
 import { CategoryGrid } from '../../ui/CategoryGrid';
 import { DateSheet } from '../../ui/DateSheet';
 import { AccountSheet, MerchantSheet } from '../../ui/sheets';
@@ -351,7 +351,7 @@ export default function TxnEditor() {
       },
     ]);
 
-  if (!lk) return <Stack.Screen options={{ headerShown: false }} />;
+  if (!lk) return null; // headerShown: false is set once in _layout; setting it here re-sent it on every key press
 
   // Trades and splits own these records: editing the amount here would break the holding or the debts.
   const inSplit = !!existing && (!!existing.split_id || existing.type === 'lend' || existing.type === 'settle');
@@ -366,8 +366,6 @@ export default function TxnEditor() {
 
   return (
     <View style={[st.screen, { paddingTop: insets.top }]}>
-      <Stack.Screen options={{ headerShown: false }} />
-
       {/* Header: back · Expense | Income | Transfer · delete */}
       <View style={st.header}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => goBack(router)} hitSlop={8} style={st.round}>
@@ -559,9 +557,10 @@ export default function TxnEditor() {
 
         <Animated.View style={{ transform: [{ translateX: shake }] }}>
           <Text
-            style={[st.amount, { color: amount ? amountColor : colors.faint }]}
+            style={[st.amount, { color: amount ? amountColor : colors.faint, fontSize: amountFontSize(`${kSym} ${formatKeypad(amount)}`, 38) }]}
             numberOfLines={1}
-            adjustsFontSizeToFit
+            ellipsizeMode="head"
+            maxFontSizeMultiplier={1}
             accessibilityLabel={`Amount ${kCur === BASE_CURRENCY ? 'RM' : kCur} ${formatKeypad(amount)}`}
           >
             {kSym} {formatKeypad(amount)}

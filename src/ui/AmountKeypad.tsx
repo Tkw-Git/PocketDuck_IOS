@@ -76,6 +76,18 @@ export function KeypadGrid({
   );
 }
 
+/**
+ * Font size for the big amount line, worked out from its length. iOS's adjustsFontSizeToFit re-measures the
+ * text on every key press and, on the new architecture, can loop: the screen jitters and taps stop landing.
+ * A fixed size per length never re-measures. Use with ellipsizeMode="head" (a very long sum drops its start,
+ * never the digits just typed) and maxFontSizeMultiplier={1} (system text size must not undo the sizing).
+ */
+export function amountFontSize(text: string, base: number): number {
+  const n = text.length;
+  if (n <= 10) return base;
+  return Math.max(18, Math.floor((base * 10) / n));
+}
+
 /** Horizontal shake used when a key is ignored. */
 export function useShake() {
   const [shake] = useState(() => new Animated.Value(0));
@@ -116,6 +128,7 @@ export function AmountKeypad({ visible, value, onChange, onClose, label = 'Amoun
     onClose();
   };
   const empty = value === '';
+  const shownAmount = `${prefix ? `${prefix} ` : ''}${empty ? (decimals > 0 ? '0.00' : '0') : formatKeypad(value)}`;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
@@ -124,9 +137,14 @@ export function AmountKeypad({ visible, value, onChange, onClose, label = 'Amoun
         <View style={sheetStyles.handle} />
         <Text style={st.label}>{label}</Text>
         <Animated.View style={{ transform: [{ translateX: shake }] }}>
-          <Text style={[st.amount, { color: empty ? colors.faint : color }]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={`${label} ${formatKeypad(value)}`}>
-            {prefix ? `${prefix} ` : ''}
-            {empty ? (decimals > 0 ? '0.00' : '0') : formatKeypad(value)}
+          <Text
+            style={[st.amount, { color: empty ? colors.faint : color, fontSize: amountFontSize(shownAmount, 36) }]}
+            numberOfLines={1}
+            ellipsizeMode="head"
+            maxFontSizeMultiplier={1}
+            accessibilityLabel={`${label} ${formatKeypad(value)}`}
+          >
+            {shownAmount}
           </Text>
         </Animated.View>
         <View style={{ minHeight: 22, marginBottom: space.sm }}>

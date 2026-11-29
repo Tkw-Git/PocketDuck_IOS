@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import { SQLiteProvider } from 'expo-sqlite';
 import { ShareIntentProvider } from 'expo-share-intent';
@@ -51,7 +52,9 @@ function AppStack() {
       }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="txn/[id]" options={{ title: 'Transaction', presentation: 'modal' }} />
+      {/* Full screen on iOS: as a swipe-down page sheet, this keypad screen (built full-screen with its own
+          header and safe-area padding, as on Android) shifted under taps. */}
+      <Stack.Screen name="txn/[id]" options={{ title: 'Transaction', headerShown: false, presentation: Platform.OS === 'ios' ? 'fullScreenModal' : 'modal' }} />
       <Stack.Screen name="review" options={{ title: 'Review queue' }} />
       <Stack.Screen name="receipts" options={{ title: 'Receipts' }} />
       <Stack.Screen name="accounts" options={{ title: 'Accounts' }} />
