@@ -36,16 +36,11 @@ export async function saveTrip(db: SQLiteDatabase, t: Omit<Trip, 'id'> & { id?: 
        fx_rate=excluded.fx_rate,budget=excluded.budget,updated_at=excluded.updated_at`,
     [id, t.name.trim(), t.start_date, t.end_date, t.currency.toUpperCase(), t.fx_rate, t.budget, ts, ts],
   );
-  // Tag records already saved between the dates (spending and income; not transfers).
-  await db.runAsync(
-    `UPDATE transactions SET trip_id = ?, updated_at = ? WHERE deleted_at IS NULL AND trip_id IS NULL AND type IN ('expense','income')
-       AND date BETWEEN ? AND ?`,
-    [id, ts, t.start_date, t.end_date],
-  );
+  // No tagging: records between the dates belong to the trip by date (see tripTransactions).
   return id;
 }
 
-/** Deleting a trip keeps its records; they just lose the trip tag. */
+/** Deleting a trip keeps its records; records picked into it by hand go back to "by date". */
 export async function deleteTrip(db: SQLiteDatabase, id: string) {
   const ts = now();
   await db.withTransactionAsync(async () => {
@@ -54,22 +49,34 @@ export async function deleteTrip(db: SQLiteDatabase, id: string) {
   });
 }
 
+/** trip_id value for a record the user kept off every trip. */
+export const NO_TRIP = '-';
+
 /**
- * The trip's spending: records tagged to it and dated inside its From–To dates. A record moved to another
- * date, or left outside when the trip is shortened, keeps its tag but no longer counts.
+ * The trip's spending: records picked into it by hand (any date, e.g. a hotel booked weeks before), plus records
+ * with no pick dated inside its From–To dates (both days count). Where trips overlap, a dated record goes to the
+ * shortest one, the same trip the add screen shows.
  */
-export function tripTransactions(db: SQLiteDatabase, id: string): Promise<Txn[]> {
-  return db.getAllAsync<Txn>(
-    `SELECT t.* FROM transactions t JOIN trips p ON p.id = t.trip_id
-      WHERE t.trip_id = ? AND t.deleted_at IS NULL AND t.type = 'expense' AND t.date BETWEEN p.start_date AND p.end_date
+export async function tripTransactions(db: SQLiteDatabase, id: string, allTrips?: Trip[]): Promise<Txn[]> {
+  const rows = await db.getAllAsync<Txn>(
+    `SELECT t.* FROM transactions t, trips p
+      WHERE p.id = ? AND t.deleted_at IS NULL AND t.type = 'expense'
+        AND (t.trip_id = p.id OR (t.trip_id IS NULL AND substr(t.date,1,10) BETWEEN p.start_date AND p.end_date))
       ORDER BY t.date DESC, COALESCE(t.time,'') DESC`,
     [id],
   );
+  if (!rows.some((r) => !r.trip_id)) return rows;
+  const trips = allTrips ?? (await listTrips(db)); // callers that already loaded the trips pass them in
+  return rows.filter((r) => r.trip_id === id || tripOn(trips, r.date.slice(0, 10))?.id === id);
 }
 
 /** The trip a date falls in, with the rate to use (the trip's own, else today's market rate). */
 export async function tripForDate(db: SQLiteDatabase, date: string): Promise<(Trip & { rate: number | null }) | null> {
-  const t = tripOn(await listTrips(db), date);
+  return tripWithRate(db, tripOn(await listTrips(db), date));
+}
+
+/** A trip with the rate to use (the trip's own, else today's market rate). */
+export async function tripWithRate(db: SQLiteDatabase, t: Trip | null): Promise<(Trip & { rate: number | null }) | null> {
   if (!t) return null;
   if (t.currency === 'MYR') return { ...t, rate: 1 };
   if (t.fx_rate) return { ...t, rate: t.fx_rate };

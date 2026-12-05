@@ -528,11 +528,14 @@ export async function merchantMemory(db: SQLiteDatabase): Promise<Map<string, st
   const rows = await db.getAllAsync<{ merchant_key: string; category_id: string }>('SELECT merchant_key, category_id FROM merchant_memory');
   return new Map(rows.map((r) => [r.merchant_key, r.category_id]));
 }
-export function recentMerchants(db: SQLiteDatabase, prefix: string, limit = 5) {
+/** Past merchants starting with `prefix`, most used first. `type` limits them to that kind of record (shops, payers). */
+export function recentMerchants(db: SQLiteDatabase, prefix: string, limit = 5, type?: TxnType) {
   return db.getAllAsync<{ merchant: string; category_id: string | null; n: number }>(
     `SELECT merchant, category_id, COUNT(*) AS n FROM transactions
-     WHERE deleted_at IS NULL AND merchant <> '' AND merchant LIKE ? GROUP BY merchant_key ORDER BY n DESC, MAX(date) DESC LIMIT ?`,
-    [`${prefix}%`, limit],
+     WHERE deleted_at IS NULL AND merchant <> '' AND merchant LIKE ? ESCAPE '\\' AND (? IS NULL OR type = ?)
+     GROUP BY merchant_key ORDER BY n DESC, MAX(date) DESC LIMIT ?`,
+    // % and _ typed by the user are plain characters, not wildcards.
+    [`${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, type ?? null, type ?? null, limit],
   );
 }
 

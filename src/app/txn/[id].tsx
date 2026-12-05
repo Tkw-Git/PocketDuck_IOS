@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Animated, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Alert, Animated, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { goBack } from '../../ui/nav';
@@ -9,19 +9,19 @@ import { formatMoney } from '../../lib/money';
 import { centsToKeypad, formatKeypad, hasOperator, keypadCents } from '../../lib/keypad';
 import { normaliseDate, nowTime, shortDate, today } from '../../lib/dates';
 import { merchantKey } from '../../lib/merchant';
-import { Icon, Label, Muted } from '../../ui/components';
+import { Button, Icon, Label, Muted } from '../../ui/components';
 import { AmountField, amountFontSize, KeypadGrid, SumPreview, useShake } from '../../ui/AmountKeypad';
 import { CategoryGrid } from '../../ui/CategoryGrid';
-import { DateSheet } from '../../ui/DateSheet';
-import { AccountSheet, MerchantSheet } from '../../ui/sheets';
+import { DateSheet, sheetStyles } from '../../ui/DateSheet';
+import { AccountSheet, TripSheet } from '../../ui/sheets';
 import { bankLogo } from '../../ui/BankLogo';
 import { toast } from '../../ui/toast';
 import { useKeyboardHeight } from '../../ui/keyboard';
 import { loadLookups, type Lookups } from '../../ui/hooks';
-import { tripForDate, type Trip } from '../../services/trips';
+import { listTrips, NO_TRIP, tripWithRate, type Trip } from '../../services/trips';
 import { repeatTransaction } from '../../services/recurring';
 import { ruleLabel } from '../../lib/recurring';
-import { currencyInfo, keypadToMinor, toRm } from '../../lib/trips';
+import { currencyInfo, keypadToMinor, toRm, tripOn } from '../../lib/trips';
 import { fxRateFor } from '../../services/networth';
 import {
   BASE_CURRENCY, convertMinor, decimalsOf, formatCurrency, isForeign, keypadToMinorUnits, minorToFieldText, minorToKeypadText, minorToRm, normCode, rateText, transferMoney,
@@ -91,13 +91,32 @@ export default function TxnEditor() {
   const [photo, setPhoto] = useState<string | null>(null); // the scanned receipt image kept with this record
   const [photoOpen, setPhotoOpen] = useState(false);
   const [memory, setMemory] = useState<Map<string, string>>(new Map());
-  const [sheet, setSheet] = useState<'date' | 'account' | 'to' | 'merchant' | null>(null);
+  const [sheet, setSheet] = useState<'date' | 'account' | 'to' | 'trip' | 'options' | null>(null);
+  // iOS can't present a sheet while another is still sliding away, so a sheet opened from Options waits for
+  // Options to finish closing (its onDismiss). Android swaps straight away.
+  const afterOptions = React.useRef<'date' | 'trip' | null>(null);
+  const openFromOptions = (next: 'date' | 'trip') => {
+    if (Platform.OS === 'ios') {
+      afterOptions.current = next;
+      setSheet(null);
+    } else setSheet(next);
+  };
+  // Past shops matching what is typed, shown as chips while the text field is focused.
+  const [suggest, setSuggest] = useState<string[]>([]);
+  const [textFocus, setTextFocus] = useState(false);
+  // Saving without a category: the grid turns red until one is picked.
+  const [catError, setCatError] = useState(false);
+  // Height of the area above the bottom panel; the category rows that fit in it (3 on most phones) follow below.
+  const [topHeight, setTopHeight] = useState(0);
   // Phone keyboard is up (note field): hide our keypad and lift the bottom panel above the keyboard.
   // The app draws edge-to-edge, so Android no longer shrinks the screen for the keyboard by itself.
   const kb = useKeyboardHeight();
   const typing = kb > 0;
-  // Trips: the trip this date falls in, and whether the keypad is in its currency (¥) or in RM.
+  // Trips: the trip this record counts toward (picked by hand, else the one its date falls in), and whether the
+  // keypad is in its currency (¥) or in RM. tripPick: null = by date, a trip id, or NO_TRIP.
   const [trip, setTrip] = useState<(Trip & { rate: number | null }) | null>(null);
+  const [trips, setTrips] = useState<Trip[]>([]);
+  const [tripPick, setTripPick] = useState<string | null>(null);
   const [foreign, setForeign] = useState(false);
   // Repeats every month on this date's day (salary, rent). Added by itself, with Undo.
   const [repeat, setRepeat] = useState(false);
@@ -110,16 +129,22 @@ export default function TxnEditor() {
   // A transfer between currencies: what arrived (typed from the money changer), or empty for today's rate.
   const [received, setReceived] = useState('');
   const saving = useSaveGuard(); // a quick double tap on Add must not add the record twice
+  // Records added on this screen; after each one the form clears for the next and Add is let go again.
+  const [addedCount, setAddedCount] = useState(0);
+  useEffect(() => {
+    if (addedCount) saving.release();
+  }, [addedCount, saving]);
 
 
   useEffect(() => {
     (async () => {
       const l = await loadLookups(db);
       setLk(l);
+      setTrips(await listTrips(db));
       setMemory(await repo.merchantMemory(db));
       const lastAcc = await repo.getSetting(db, 'last_account');
       if (isNew) {
-        setAccount((a) => a ?? (lastAcc && l.account.get(lastAcc) && !l.account.get(lastAcc)!.archived ? lastAcc : l.accounts[0]?.id ?? null));
+        setAccount((a) => a ?? (lastAcc && l.account.get(lastAcc) && !l.account.get(lastAcc)!.archived ? lastAcc : l.accounts.find((x) => !x.archived)?.id ?? null));
         return;
       }
       const t = await repo.getTransaction(db, id);
@@ -141,6 +166,7 @@ export default function TxnEditor() {
       setDate(t.date);
       setTime(t.time);
       setNote(t.note ?? '');
+      setTripPick(t.trip_id ?? null);
       // A saved foreign amount (¥3000) is put back on the keypad by the trip effect below, only once it knows
       // this date's trip still uses that currency. Until then the keypad holds the saved RM amount.
       if (t.receipt_id) {
@@ -150,12 +176,31 @@ export default function TxnEditor() {
     })();
   }, [db, id, isNew]);
 
-  // Which trip (if any) the chosen date falls in. New spending on a trip starts in the trip's currency.
+  // Back from Add account: pick up the new account, so a transfer that needed a second one can go ahead.
+  const focusedOnce = React.useRef(false);
+  useFocusEffect(
+    React.useCallback(() => {
+      if (!focusedOnce.current) {
+        focusedOnce.current = true; // the first load is done above
+        return;
+      }
+      loadLookups(db).then((l) => {
+        setLk(l);
+        const open = l.accounts.filter((x) => !x.archived);
+        setAccount((a) => a ?? open[0]?.id ?? null);
+      });
+    }, [db]),
+  );
+
+  // The trip this record counts toward: the one picked by hand, else the one the date falls in.
+  // New spending on a trip starts in the trip's currency.
   // Not when an amount came in prefilled (quick add, Check bill): that amount is already in RM.
   // Income (salary) stays in RM too; the chip can still switch it.
+  const autoTrip = tripOn(trips, normaliseDate(date) ?? today());
+  const chosenTrip = tripPick === NO_TRIP ? null : tripPick ? trips.find((t) => t.id === tripPick) ?? null : autoTrip;
   useEffect(() => {
     let alive = true;
-    tripForDate(db, normaliseDate(date) ?? today()).then((t) => {
+    tripWithRate(db, chosenTrip).then((t) => {
       if (!alive) return;
       setTrip(t);
       // Records on an account held in another currency keep its amount; the trip only tags them.
@@ -176,7 +221,20 @@ export default function TxnEditor() {
     return () => {
       alive = false;
     };
-  }, [db, date, existing, amountEdited, isNew, amountParam, typeParam]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the trip's id, not the object
+  }, [db, chosenTrip?.id, existing, amountEdited, isNew, amountParam, typeParam]);
+
+  // Past shops for the text field.
+  useEffect(() => {
+    if (!textFocus) return;
+    let live = true;
+    repo.recentMerchants(db, merchant.trim(), 5, type).then((r) => {
+      if (live) setSuggest(r.map((x) => x.merchant).filter((m) => m.toLowerCase() !== merchant.trim().toLowerCase()));
+    });
+    return () => {
+      live = false;
+    };
+  }, [db, merchant, textFocus, type]);
 
   // Accounts held in another currency (Cash CNY): the keypad is in that currency and the RM value follows today's rate.
   const accObj = account ? lk?.account.get(account) : undefined;
@@ -204,6 +262,24 @@ export default function TxnEditor() {
   const kSym = ownForeign ? accCur : inForeign ? currencyInfo(trip!.currency).symbol : 'RM';
   const kDecimals = ownForeign ? decimalsOf(accCur) : inForeign ? currencyInfo(trip!.currency).decimals : 2;
   const kMax = ownForeign || inForeign ? 999_999_999 : undefined;
+  // A trip (or date) change that moves the keypad between ¥ and RM converts what was typed at the trip rate, so ¥3000
+  // never quietly becomes RM 3000. The ¥/RM chip is the user saying the digits are in the other currency: left as is.
+  const kRate = inForeign ? trip!.rate! : 1;
+  const lastK = React.useRef({ cur: kCur, rate: kRate, own: ownForeign });
+  const chipFlip = React.useRef(false);
+  useEffect(() => {
+    const prev = lastK.current;
+    lastK.current = { cur: kCur, rate: kRate, own: ownForeign };
+    const byChip = chipFlip.current;
+    chipFlip.current = false;
+    if (prev.cur === kCur || byChip || prev.own || ownForeign || !amountEdited) return;
+    const c = keypadCents(amount, 999_999_999);
+    if (!c || hasOperator(amount)) return;
+    const next = convertMinor(keypadToMinorUnits(c, prev.cur), prev.cur, prev.rate, kCur, kRate);
+    setAmount(minorToKeypadText(next, kCur));
+    toast(`Amount converted to ${kCur === BASE_CURRENCY ? 'RM' : kCur} at the trip rate`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the keypad currency changes, not on each key
+  }, [kCur, kRate, ownForeign]);
   const typedNow = keypadCents(amount, kMax);
   const sentMinor = typedNow ? keypadToMinorUnits(typedNow, kCur) : null;
   const suggested = crossTransfer && sentMinor && fromRate && toRate ? convertMinor(sentMinor, accCur, fromRate, toCur, toRate) : null;
@@ -227,7 +303,12 @@ export default function TxnEditor() {
   // Merchant memory: suggest a category from the merchant, unless the user picked one.
   const remembered = memory.get(merchantKey(merchant));
   const rememberedOk = remembered && lk?.category.get(remembered)?.kind === type;
-  const effectiveCategory = categoryTouched || type === 'transfer' || !rememberedOk ? category : remembered!;
+  // A category of the other kind (Food kept after switching to Income) is not shown in the grid, so it doesn't count.
+  const pickedKind = category ? lk?.category.get(category)?.kind : undefined;
+  const pickedOk = !pickedKind || pickedKind === type;
+  const effectiveCategory = categoryTouched || type === 'transfer' || !rememberedOk ? (pickedOk ? category : null) : remembered!;
+  // The red "pick a category" state ends as soon as there is one, however it was chosen.
+  const showCatError = catError && !effectiveCategory;
 
   /** `then: 'split'` saves the bill, then opens Split bill for it. Returns true once saved (the screen then closes). */
   const save = saving.wrap(async (then?: 'split'): Promise<boolean> => {
@@ -245,8 +326,17 @@ export default function TxnEditor() {
       toast('Choose an account', 'error');
       return false;
     }
+    // New records need a category. A saved one that never had any (imported, older scans) can still be updated
+    // (date, account) as it is, unless its type was changed.
+    const needsCategory = !existing || existing.type !== type || !!existing.category_id;
+    if (type !== 'transfer' && !effectiveCategory && needsCategory) {
+      setCatError(true);
+      toast('Pick a category', 'error');
+      return false;
+    }
     if (type === 'transfer' && (!toAccount || toAccount === account)) {
-      toast('Choose a different account to move money to', 'error');
+      const open = lk?.accounts.filter((a) => !a.archived).length ?? 0;
+      toast(open < 2 && !existing ? 'Add a second account to transfer between' : 'Choose a different account to move money to', 'error');
       return false;
     }
     // Money fields: RM `cents` for every total, plus the account's own currency and, for transfers, what arrived.
@@ -315,10 +405,9 @@ export default function TxnEditor() {
       source: existing?.source,
       receipt_id: existing?.receipt_id,
     });
-    // Trip tag + original currency. Editing in RM keeps the foreign amount already stored (card charge corrected).
-    const tagTrip = trip && (type === 'expense' || type === 'income') ? trip.id : null;
+    // Trip pick (null = by date) + original currency. Editing in RM keeps the foreign amount already stored (card charge corrected).
     await repo.setTxnTrip(db, savedId, {
-      trip_id: tagTrip ?? existing?.trip_id ?? null,
+      trip_id: type === 'expense' || type === 'income' ? tripPick : null,
       orig_amount: money.orig_amount,
       orig_currency: money.orig_currency,
       fx_rate: money.fx_rate,
@@ -333,7 +422,24 @@ export default function TxnEditor() {
     }
     const shown = isForeign(money.currency) && money.orig_currency === money.currency && money.orig_amount != null ? formatCurrency(Math.abs(money.orig_amount), money.currency) : formatMoney(cents);
     toast(`${existing ? 'Updated' : 'Added'} ${shown} · ${what}${repeat && !existing?.recurring_id ? ' · repeats monthly' : ''}`);
-    goBack(router);
+    if (existing) {
+      goBack(router);
+      return true;
+    }
+    // A new record: stay here, cleared for the next one. Type, account(s) and date stay (a run of the same day's spending).
+    setAmount('');
+    setAmountEdited(false);
+    setReceived('');
+    setMerchant('');
+    setNote('');
+    setCategory(null);
+    setCategoryTouched(false);
+    setCatError(false);
+    setRepeat(false);
+    setTripPick(null);
+    setTime(nowTime());
+    // The guard stays on until the cleared form has rendered (effect below), so a quick double tap can't add it twice.
+    setAddedCount((n) => n + 1);
     return true;
   });
 
@@ -362,7 +468,28 @@ export default function TxnEditor() {
   const acc = accObj;
   const to = toObj;
   const dateLabel = date === today() ? 'Today' : `${shortDate(date)}${date > today() ? ' ·future' : ''}`;
-  const merchantLabel = type === 'income' ? 'From' : type === 'transfer' ? 'Description' : 'Merchant';
+  // The category grid fills the space above the panel (less padding and the receipt photo row): bigger tiles when
+  // there are few categories. Worked out on each render, so a photo that loads after the first layout is counted too.
+  const gridHeight = topHeight ? topHeight - space.sm - space.lg - (photo ? 88 : 0) - (locked ? 40 : 0) : undefined;
+  const showTrip = (type === 'expense' || type === 'income') && !locked && (trips.length > 0 || !!tripPick);
+  const showCurrency = !!trip && trip.currency !== 'MYR' && !!trip.rate && (type === 'expense' || type === 'income') && !ownForeign;
+  const showRepeat = (type === 'expense' || type === 'income') && !locked;
+  const tripOn_ = !!tripPick && tripPick !== NO_TRIP;
+  // A dot on the options button when something in there is set, so nothing hides unnoticed.
+  const optionsSet = !!note.trim() || repeat || tripOn_ || (showCurrency && foreign) || !!existing?.recurring_id;
+  // A trip picked by hand counts at any date. Say so when the date moves outside it, so the pick isn't forgotten.
+  const pickDate = (d: string) => {
+    setDate(d);
+    const picked = tripPick && tripPick !== NO_TRIP ? trips.find((t) => t.id === tripPick) : undefined;
+    const day = normaliseDate(d) ?? d;
+    if (picked && (day < picked.start_date || day > picked.end_date)) toast(`Still counted in ${picked.name} (picked by hand). Change it under options.`);
+  };
+  // A transfer needs two open accounts. A saved one keeps its accounts even if they were archived since.
+  const openAccounts = lk.accounts.filter((a) => !a.archived);
+  const needMoreAccounts = !existing && openAccounts.length < 2;
+  const addAccount = () => router.push({ pathname: '/account-edit', params: { id: 'new', type: 'bank' } });
+  const merchantLabel = type === 'income' ? 'From' : type === 'transfer' ? 'Description' : 'Shop or what for';
+  const merchantPlaceholder = type === 'income' ? 'From / what for' : type === 'transfer' ? 'Description' : 'Shop / what for';
 
   return (
     <View style={[st.screen, { paddingTop: insets.top }]}>
@@ -392,7 +519,15 @@ export default function TxnEditor() {
       </View>
 
       {/* Top: category grid, or From/To for transfers */}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingTop: space.sm }} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: space.lg, paddingTop: space.sm }}
+        keyboardShouldPersistTaps="handled"
+        onLayout={(e) => {
+          if (typing) return; // the keyboard squeezes this area for a moment; keep the pages as they are
+          setTopHeight(e.nativeEvent.layout.height);
+        }}
+      >
         {photo ? (
           <Pressable accessibilityRole="imagebutton" accessibilityLabel="Receipt photo. Open full screen" onPress={() => setPhotoOpen(true)} style={st.photoRow}>
             <Image source={{ uri: photo }} style={st.photo} resizeMode="cover" onError={() => setPhoto(null)} />
@@ -408,7 +543,22 @@ export default function TxnEditor() {
             {inSplit ? 'Part of a split bill. See More → Split & debts.' : 'Created by a trade. Edit the trade on the holding screen instead.'}
           </Muted>
         ) : null}
-        {type === 'transfer' ? (
+        {type === 'transfer' && needMoreAccounts ? (
+          <View style={st.accCard}>
+            <View style={[st.accIcon, { backgroundColor: colors.primarySoft }]}>
+              <Icon name="swap-horizontal" size={20} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1, gap: space.sm }}>
+              <Text style={st.accName}>{openAccounts.length === 0 ? 'No accounts yet' : 'Add a second account'}</Text>
+              <Muted>
+                {openAccounts.length === 0
+                  ? 'A transfer moves money from one of your accounts to another. Add two accounts first, such as Maybank and Cash.'
+                  : `A transfer moves money from ${openAccounts[0].name} to another account. Add the other one first, such as Cash or an e-wallet.`}
+              </Muted>
+              <Button title="Add account" icon="add" onPress={addAccount} />
+            </View>
+          </View>
+        ) : type === 'transfer' ? (
           <View>
             <AccountCard label="From" account={acc} onPress={() => setSheet('account')} />
             <View style={{ alignItems: 'center', marginVertical: -6, zIndex: 1 }}>
@@ -456,14 +606,16 @@ export default function TxnEditor() {
           </View>
         ) : (
           <>
-            <Label>Choose a category</Label>
             <CategoryGrid
               categories={lk.categories}
               kind={type === 'income' ? 'income' : 'expense'}
               value={effectiveCategory}
+              height={gridHeight}
+              error={showCatError}
               onChange={(c) => {
                 setCategory(c);
                 setCategoryTouched(true);
+                if (c) setCatError(false);
               }}
               onNew={() => router.push('/categories')}
             />
@@ -493,79 +645,55 @@ export default function TxnEditor() {
       </Modal>
 
       {/* Bottom panel: chips, amount, note, keypad, buttons */}
-      <View style={[st.panel, { paddingBottom: typing && !sheet ? kb + space.md : Math.max(insets.bottom, space.md) }]}>
-        <View style={st.chips}>
+      <View style={[st.panel, { paddingBottom: Math.max(typing && !sheet ? kb + space.md : 0, insets.bottom, space.md) }]}>
+        {textFocus && suggest.length ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={{ gap: 6 }}>
+            {suggest.map((m) => (
+              <Pressable key={m} accessibilityRole="button" accessibilityLabel={`Use ${m}`} onPress={() => setMerchant(m)} style={st.chip}>
+                <Text style={st.chipText} numberOfLines={1}>{m}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : null}
+
+        {/* One row: account · what for + amount · options */}
+        <View style={st.inputRow}>
           {type !== 'transfer' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Account ${acc?.name ?? 'none'}. Change`} onPress={() => setSheet('account')} style={st.chip}>
-              <Icon name={acc?.icon || 'wallet-outline'} size={14} color={acc ? cardColor(acc) : colors.sub} />
-              <Text style={st.chipText} numberOfLines={1}>{acc?.name ?? 'Account'}</Text>
-              <Icon name="chevron-down" size={12} color={colors.faint} />
+            <Pressable accessibilityRole="button" accessibilityLabel={`Account ${acc?.name ?? 'none'}. Change`} onPress={() => setSheet('account')} hitSlop={4} style={st.accBtn}>
+              {bankLogo(acc, 24) ?? <Icon name={acc?.icon || 'wallet-outline'} size={20} color={acc ? cardColor(acc) : colors.sub} />}
             </Pressable>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel={`${merchantLabel}: ${merchant || 'none'}`} onPress={() => setSheet('merchant')} style={[st.chip, { flexShrink: 1 }]}>
-            <Icon name={type === 'income' ? 'person-outline' : 'storefront-outline'} size={14} color={merchant ? colors.primary : colors.sub} />
-            <Text style={[st.chipText, !merchant && { color: colors.sub }]} numberOfLines={1}>{merchant || merchantLabel}</Text>
-          </Pressable>
-          {canSplit ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Split this bill with friends" onPress={() => save('split')} hitSlop={6} style={[st.chip, { paddingHorizontal: 12 }]}>
-              <Icon name="people-outline" size={18} color={colors.primary} />
-            </Pressable>
-          ) : null}
-          {(type === 'expense' || type === 'income') && !locked ? (
-            existing?.recurring_id ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Repeats monthly. Open repeating records" onPress={() => router.push('/recurring')} style={[st.chip, { borderColor: colors.primary, backgroundColor: colors.primarySoft }]}>
-                <Icon name="repeat" size={14} color={colors.primary} />
-                <Text style={[st.chipText, { color: colors.primary }]}>Monthly</Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: repeat }}
-                accessibilityLabel={repeat ? `${ruleLabel(Number((normaliseDate(date) ?? today()).slice(8, 10)))}. Tap to stop` : 'Repeat every month'}
-                onPress={() => setRepeat((v) => !v)}
-                style={[st.chip, repeat && { borderColor: colors.primary, backgroundColor: colors.primarySoft }]}
+          <View style={st.inputBox}>
+            <TextInput
+              value={merchant}
+              onChangeText={setMerchant}
+              onFocus={() => setTextFocus(true)}
+              onBlur={() => setTextFocus(false)}
+              placeholder={merchantPlaceholder}
+              placeholderTextColor={colors.faint}
+              accessibilityLabel={merchantLabel}
+              style={st.inputText}
+              returnKeyType="done"
+              editable={!locked}
+            />
+            <Animated.View style={{ transform: [{ translateX: shake }], flexShrink: 0 }}>
+              <Text
+                style={[st.amount, { color: amount ? amountColor : colors.faint, fontSize: amountFontSize(`${kSym} ${formatKeypad(amount)}`, 22) }]}
+                numberOfLines={1}
+                ellipsizeMode="head"
+                maxFontSizeMultiplier={1}
+                accessibilityLabel={`Amount ${kCur === BASE_CURRENCY ? 'RM' : kCur} ${formatKeypad(amount)}`}
               >
-                <Icon name="repeat" size={14} color={repeat ? colors.primary : colors.sub} />
-                {repeat ? <Text style={[st.chipText, { color: colors.primary }]}>Monthly</Text> : null}
-              </Pressable>
-            )
-          ) : null}
-          {trip && trip.currency !== 'MYR' && trip.rate && (type === 'expense' || type === 'income') && !ownForeign ? (
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: foreign }}
-              accessibilityLabel={`${trip.name}: type the amount in ${trip.currency}. ${foreign ? 'On' : 'Off'}`}
-              onPress={() => {
-                foreignTouched.current = true;
-                setForeign((f) => !f);
-                setAmount('');
-                setAmountEdited(true);
-              }}
-              style={[st.chip, foreign && { borderColor: colors.primary, backgroundColor: colors.primarySoft }]}
-            >
-              <Icon name="airplane-outline" size={14} color={colors.primary} />
-              <Text style={[st.chipText, { color: colors.primary }]}>{foreign ? trip.currency : 'RM'}</Text>
-            </Pressable>
-          ) : null}
-          {time ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Time ${time}. Change`} onPress={() => setSheet('date')} style={st.chip}>
-              <Icon name="time-outline" size={14} color={colors.sub} />
-              <Text style={st.chipText}>{time}</Text>
-            </Pressable>
-          ) : null}
+                {kSym} {formatKeypad(amount)}
+              </Text>
+            </Animated.View>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={`More options${optionsSet ? ', some set' : ''}`} onPress={() => setSheet('options')} hitSlop={4} style={st.accBtn}>
+            <Icon name="settings-outline" size={20} color={optionsSet ? colors.primary : colors.sub} />
+            {optionsSet ? <View style={st.badge} /> : null}
+          </Pressable>
         </View>
 
-        <Animated.View style={{ transform: [{ translateX: shake }] }}>
-          <Text
-            style={[st.amount, { color: amount ? amountColor : colors.faint, fontSize: amountFontSize(`${kSym} ${formatKeypad(amount)}`, 38) }]}
-            numberOfLines={1}
-            ellipsizeMode="head"
-            maxFontSizeMultiplier={1}
-            accessibilityLabel={`Amount ${kCur === BASE_CURRENCY ? 'RM' : kCur} ${formatKeypad(amount)}`}
-          >
-            {kSym} {formatKeypad(amount)}
-          </Text>
-        </Animated.View>
         <SumPreview value={amount} prefix={kSym} decimals={kDecimals} />
         {inForeign && keypadCents(amount, 999_999_999) ? (
           <Text style={st.approx} accessibilityLiveRegion="polite">
@@ -581,11 +709,6 @@ export default function TxnEditor() {
                 : `${sentMinor ? `≈ ${formatMoney(minorToRm(sentMinor, accCur, fromRate))} · ` : ''}${rateText(accCur, fromRate)}`}
           </Text>
         ) : null}
-
-        <View style={st.noteRow}>
-          <Icon name="document-text-outline" size={16} color={colors.faint} />
-          <TextInput value={note} onChangeText={setNote} placeholder="Note (optional)" placeholderTextColor={colors.faint} style={st.note} returnKeyType="done" editable={!locked} />
-        </View>
 
         {!typing && !locked ? (
           <KeypadGrid
@@ -610,17 +733,81 @@ export default function TxnEditor() {
         ) : null}
       </View>
 
-      <DateSheet visible={sheet === 'date'} date={date} time={time} onPickDate={setDate} onChangeTime={setTime} onClose={() => setSheet(null)} />
-      <AccountSheet visible={sheet === 'account'} title={type === 'transfer' ? 'From account' : 'Account'} accounts={lk.accounts} value={account} onPick={(v) => pickAccount('from', v)} onClose={() => setSheet(null)} />
-      <AccountSheet visible={sheet === 'to'} title="To account" accounts={lk.accounts} value={toAccount} exclude={account} onPick={(v) => pickAccount('to', v)} onClose={() => setSheet(null)} />
-      <MerchantSheet
-        visible={sheet === 'merchant'}
-        label={merchantLabel}
-        value={merchant}
-        placeholder={type === 'income' ? 'Employer, person…' : type === 'transfer' ? 'e.g. Top up TNG' : 'Where did you spend?'}
-        onChange={setMerchant}
-        onClose={() => setSheet(null)}
-      />
+      <Modal
+        visible={sheet === 'options'}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSheet(null)}
+        onDismiss={() => {
+          const next = afterOptions.current;
+          afterOptions.current = null;
+          if (next) setSheet(next);
+        }}
+      >
+        <Pressable style={sheetStyles.backdrop} onPress={() => setSheet(null)} accessibilityLabel="Close options" />
+        <View style={[sheetStyles.sheet, { paddingBottom: Math.max(kb, insets.bottom) + space.xl }]}>
+          <View style={sheetStyles.handle} />
+          <Text style={st.optTitle}>Options</Text>
+          <View style={st.noteBox}>
+            <Icon name="document-text-outline" size={18} color={note ? colors.primary : colors.faint} />
+            <TextInput
+              value={note}
+              onChangeText={setNote}
+              placeholder="Add a note"
+              placeholderTextColor={colors.faint}
+              accessibilityLabel="Note"
+              style={st.inputText}
+              returnKeyType="done"
+              editable={!locked}
+            />
+            {note && !locked ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Clear note" onPress={() => setNote('')} hitSlop={8}>
+                <Icon name="close-circle" size={16} color={colors.faint} />
+              </Pressable>
+            ) : null}
+          </View>
+          <OptRow icon="time-outline" title="Date & time" value={`${dateLabel}${time ? ` · ${time}` : ''}`} onPress={() => openFromOptions('date')} />
+          {showTrip ? (
+            <OptRow icon="airplane-outline" title="Trip" value={tripPick === NO_TRIP ? 'Not on a trip' : chosenTrip ? `${chosenTrip.name}${tripPick ? '' : ' (by date)'}` : 'None'} on={tripOn_} onPress={() => openFromOptions('trip')} />
+          ) : null}
+          {showCurrency ? (
+            <OptRow
+              icon="swap-horizontal"
+              title={`Type in ${trip!.currency}`}
+              value={foreign ? trip!.currency : 'RM'}
+              on={foreign}
+              toggle
+              onPress={() => {
+                foreignTouched.current = true;
+                chipFlip.current = true;
+                setForeign((f) => !f);
+                setAmount('');
+                setAmountEdited(true);
+              }}
+            />
+          ) : null}
+          {showRepeat ? (
+            existing?.recurring_id ? (
+              <OptRow icon="repeat" title="Repeats monthly" value="Manage" on onPress={() => (setSheet(null), router.push('/recurring'))} />
+            ) : (
+              <OptRow
+                icon="repeat"
+                title="Repeat every month"
+                value={repeat ? ruleLabel(Number((normaliseDate(date) ?? today()).slice(8, 10))) : 'Off'}
+                on={repeat}
+                toggle
+                onPress={() => setRepeat((v) => !v)}
+              />
+            )
+          ) : null}
+          {canSplit ? <OptRow icon="people-outline" title="Split this bill" value="Save & split" onPress={() => (setSheet(null), save('split'))} /> : null}
+        </View>
+      </Modal>
+
+      <DateSheet visible={sheet === 'date'} date={date} time={time} onPickDate={pickDate} onChangeTime={setTime} onClose={() => setSheet(null)} />
+      <AccountSheet visible={sheet === 'account'} title={type === 'transfer' ? 'From account' : 'Account'} accounts={lk.accounts} value={account} onPick={(v) => pickAccount('from', v)} onClose={() => setSheet(null)} onAdd={addAccount} />
+      <AccountSheet visible={sheet === 'to'} title="To account" accounts={lk.accounts} value={toAccount} exclude={account} onPick={(v) => pickAccount('to', v)} onClose={() => setSheet(null)} onAdd={addAccount} />
+      <TripSheet visible={sheet === 'trip'} trips={trips} value={tripPick} auto={autoTrip?.name ?? null} noTrip={NO_TRIP} onPick={setTripPick} onClose={() => setSheet(null)} />
     </View>
   );
 }
@@ -636,6 +823,25 @@ function AccountCard({ label, account, onPress }: { label: string; account?: rep
         <Text style={[st.accName, !account && { color: colors.faint }]}>{account?.name ?? 'Choose account'}</Text>
       </View>
       <Icon name="chevron-down" size={16} color={colors.faint} />
+    </Pressable>
+  );
+}
+
+function OptRow({ icon, title, value, on, toggle, onPress }: { icon: string; title: string; value?: string; on?: boolean; toggle?: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole={toggle ? 'switch' : 'button'}
+      accessibilityState={toggle ? { checked: !!on } : undefined}
+      accessibilityLabel={`${title}${value ? `: ${value}` : ''}`}
+      onPress={onPress}
+      style={({ pressed }) => [st.optRow, pressed && { backgroundColor: colors.pressed }]}
+    >
+      <View style={[st.optIcon, on && { backgroundColor: colors.primarySoft }]}>
+        <Icon name={icon} size={18} color={on ? colors.primary : colors.sub} />
+      </View>
+      <Text style={st.optText}>{title}</Text>
+      {value ? <Text style={[st.optValue, on && { color: colors.primary }]} numberOfLines={1}>{value}</Text> : null}
+      {toggle ? null : <Icon name="chevron-forward" size={16} color={colors.faint} />}
     </Pressable>
   );
 }
@@ -686,14 +892,21 @@ const st = themedSheet(() =>
     shadowRadius: 10,
     shadowOffset: { width: 0, height: -2 },
   },
-  // Wraps to a second line when a trip or split chip joins (narrow phones, large text) instead of squeezing the shop chip.
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.line, maxWidth: 180 },
   chipText: { fontSize: 13, fontWeight: '600', color: colors.text, flexShrink: 1 },
-  amount: { fontSize: 38, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  amount: { fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  inputRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  accBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.segment },
+  badge: { position: 'absolute', top: 8, right: 9, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary, borderWidth: 1.5, borderColor: colors.segment },
+  inputBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, height: 48, paddingHorizontal: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.bg },
+  inputText: { flex: 1, minWidth: 0, fontSize: 14, color: colors.text, paddingVertical: 6 },
+  optTitle: { fontSize: 18, fontWeight: '800', color: colors.text, marginBottom: space.md },
+  noteBox: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, marginBottom: space.sm },
+  optRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: 10, paddingHorizontal: space.xs, borderRadius: radius.md },
+  optIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.segment },
+  optText: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
+  optValue: { fontSize: 13, fontWeight: '600', color: colors.sub, maxWidth: '45%' },
   approx: { fontSize: 14, color: colors.sub, fontVariant: ['tabular-nums'], marginTop: -4, marginBottom: 4 },
-  noteRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, marginBottom: 4 },
-  note: { flex: 1, fontSize: 14, color: colors.text, paddingVertical: 6 },
   buttons: { flexDirection: 'row', gap: space.sm, marginTop: 4 },
   btn: { flex: 1, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: radius.md },
   btnText: { fontSize: 15, fontWeight: '700' },

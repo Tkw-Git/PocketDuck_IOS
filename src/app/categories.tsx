@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import * as repo from '../db/repo';
 import { nestingError } from '../lib/categories';
 import { Button, Card, Chip, Field, Icon, Label, ListRow, Muted, Screen, Segmented, Title, styles as s } from '../ui/components';
 import { useFocusData } from '../ui/hooks';
 import { ACCOUNT_COLORS } from '../ui/labels';
 import { useKeyboardHeight } from '../ui/keyboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '../ui/theme';
 
 const ICONS = [
@@ -27,6 +28,7 @@ export default function Categories() {
   const [kind, setKind] = useState<'expense' | 'income'>('expense');
   const [draft, setDraft] = useState<Draft | null>(null);
   const kb = useKeyboardHeight();
+  const insets = useSafeAreaInsets();
   const { data, reload, db } = useFocusData((d) => repo.listCategories(d));
   if (!data) return <Screen>{null}</Screen>;
   const tops = data.filter((c) => c.kind === kind && !c.parent_id);
@@ -55,7 +57,7 @@ export default function Categories() {
     ]);
 
   return (
-    <Screen>
+    <Screen footer={<Button title="Add category" icon="add" onPress={() => setDraft({ name: '', kind, parent_id: null, icon: 'pricetag', color: ACCOUNT_COLORS[0] })} style={{ flex: 1 }} />}>
       <Segmented
         value={kind}
         onChange={setKind}
@@ -76,12 +78,10 @@ export default function Categories() {
             ))}
         </Card>
       ))}
-      <Button title="Add category" icon="add" onPress={() => setDraft({ name: '', kind, parent_id: null, icon: 'pricetag', color: ACCOUNT_COLORS[0] })} />
-
       <Modal visible={!!draft} animationType="slide" transparent onRequestClose={() => setDraft(null)}>
         <Pressable style={{ flex: 1, backgroundColor: colors.backdrop }} onPress={() => setDraft(null)} />
         {draft ? (
-          <View style={{ backgroundColor: colors.bg, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, maxHeight: '85%', padding: space.lg, paddingBottom: space.lg + kb }}>
+          <View style={{ backgroundColor: colors.bg, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, maxHeight: '85%', padding: space.lg, paddingBottom: Math.max(space.lg + kb, insets.bottom + space.sm) }}>
             <ScrollView keyboardShouldPersistTaps="handled">
               <Title>{draft.id ? 'Edit category' : 'New category'}</Title>
               <Field label="Name" value={draft.name} onChangeText={(name) => setDraft({ ...draft, name })} autoFocus={!draft.id} />
@@ -111,10 +111,12 @@ export default function Categories() {
                   <Pressable key={c} onPress={() => setDraft({ ...draft, color: c })} style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: c, borderWidth: draft.color === c ? 3 : 0, borderColor: colors.text }} />
                 ))}
               </View>
-              <Button title="Save" icon="checkmark" onPress={save} />
-              {draft.id ? <Button title="Delete" kind="danger" onPress={() => remove(draft as repo.Category)} style={{ marginTop: space.sm }} /> : null}
-              <Text> </Text>
             </ScrollView>
+            {/* Always in reach, outside the scroll: users did not find Save at the end of the list. */}
+            <View style={{ flexDirection: 'row', gap: space.sm, paddingTop: space.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }}>
+              {draft.id ? <Button title="Delete" icon="trash-outline" kind="danger" onPress={() => remove(draft as repo.Category)} /> : null}
+              <Button title="Save" icon="checkmark" onPress={save} style={{ flex: 1 }} />
+            </View>
           </View>
         ) : null}
       </Modal>

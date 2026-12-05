@@ -353,7 +353,28 @@ CREATE TABLE IF NOT EXISTS ai_cache (
 CREATE INDEX IF NOT EXISTS idx_ai_cache_created ON ai_cache(created_at);
 `;
 
-export const MIGRATIONS: string[] = [V1, V2, V3, V4, V5, V6, V7, V8];
+// V9: trips match records by date. trip_id now means a trip picked by hand ('-' = kept off every trip); NULL means
+// "whichever trip the date falls in". Old tags are cleared so they follow the dates, but every trip keeps the records
+// it counted before (old rule: spending tagged to it and dated inside it):
+// 1. Only spending counts toward trips, so other records lose their tag.
+// 2. A tag that did not count (dated outside its trip, or its trip deleted) keeps the record off any trip covering
+//    that day ('-'); with no trip there it simply follows the dates.
+// 3. Untagged imported spending inside a trip stays off it: the old import linked only the rows it tagged.
+// 4. A tag that counted follows the dates, unless another trip covers that day too: then it stays as a hand pick.
+// Also run when restoring a backup made before V9.
+const COVERED = (except: string) =>
+  `EXISTS (SELECT 1 FROM trips p WHERE p.deleted_at IS NULL${except} AND substr(transactions.date,1,10) BETWEEN p.start_date AND p.end_date)`;
+export const TRIP_TAGS_FIXUP_SQL = `
+UPDATE transactions SET trip_id = NULL WHERE type <> 'expense' AND trip_id IS NOT NULL;
+UPDATE transactions SET trip_id = CASE WHEN ${COVERED('')} THEN '-' ELSE NULL END
+  WHERE trip_id IS NOT NULL AND trip_id <> '-'
+    AND NOT EXISTS (SELECT 1 FROM trips p WHERE p.id = transactions.trip_id AND p.deleted_at IS NULL AND substr(transactions.date,1,10) BETWEEN p.start_date AND p.end_date);
+UPDATE transactions SET trip_id = '-' WHERE trip_id IS NULL AND type = 'expense' AND source = 'import' AND ${COVERED('')};
+UPDATE transactions SET trip_id = NULL WHERE trip_id IS NOT NULL AND trip_id <> '-' AND NOT ${COVERED(' AND p.id <> transactions.trip_id')};
+`;
+const V9 = TRIP_TAGS_FIXUP_SQL;
+
+export const MIGRATIONS: string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /**
  * Ledger balance per account: opening + income/settle − expense/transfer-out/lend + transfer-in + adjust (signed).

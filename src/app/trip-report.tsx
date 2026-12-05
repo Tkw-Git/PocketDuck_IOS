@@ -53,7 +53,7 @@ export default function TripReportScreen() {
   const foreign = (minor: number, code: string) => (hidden ? '••••' : formatForeign(minor, code));
   const catName = (key: string | null) => (key ? lk.category.get(key)?.name : null) ?? 'Uncategorised';
   const catColor = (key: string | null) => (key ? lk.category.get(key)?.color : null) || colors.muted;
-  const dayMax = Math.max(1, ...r.days.map((d) => d.rm));
+  const dayMax = Math.max(1, r.outside.rm, ...r.days.map((d) => d.rm)); // the Other dates row shares the scale
   const showCurrencies = r.currencies.some((c) => c.code !== 'MYR');
   const openShare = () => setShare(shareContent(trip, r, lk));
 
@@ -82,7 +82,7 @@ export default function TripReportScreen() {
           {trip.currency !== 'MYR' && sum.foreign ? <Text style={st.foreign}>{foreign(sum.foreign, trip.currency)}</Text> : null}
         </View>
         <View style={st.stats}>
-          <Stat label={status.phase === 'now' ? 'Per day so far' : 'Per day'} value={money(sum.perDay)} wide />
+          <Stat label={`Per ${r.outside.count ? 'trip day' : 'day'}${status.phase === 'now' ? ' so far' : ''}`} value={money(sum.perDay)} wide />
           <Stat label="Days" value={String(tripLength(trip))} />
           <Stat label="Records" value={String(r.count)} />
         </View>
@@ -154,6 +154,18 @@ export default function TripReportScreen() {
                 <Text style={[st.dayAmount, (d.future || !d.rm) && { color: colors.faint, fontWeight: '600' }]}>{d.future && !d.rm ? '—' : money(d.rm)}</Text>
               </View>
             ))}
+            {r.outside.count ? (
+              <View style={st.dayRow} accessible accessibilityLabel={`Before or after the trip, ${money(r.outside.rm)}`}>
+                <View style={st.dayLabel}>
+                  <Text style={st.dayNum}>Other dates</Text>
+                  <Text style={st.dayDate} numberOfLines={1}>{r.outside.count === 1 ? '1 record' : `${r.outside.count} records`}</Text>
+                </View>
+                <View style={st.track}>
+                  {r.outside.rm > 0 ? <View style={[st.fill, { width: `${(r.outside.rm / dayMax) * 100}%`, backgroundColor: colors.muted }]} /> : null}
+                </View>
+                <Text style={st.dayAmount}>{money(r.outside.rm)}</Text>
+              </View>
+            ) : null}
             {r.busiest || r.noSpendDays ? (
               <View style={st.dayNotes}>
                 {r.busiest ? (
@@ -252,7 +264,10 @@ function shareContent(trip: Trip, r: TripReport<Txn>, lk: Lookups): ShareContent
       },
       ...paidIn,
     ],
-    footer: [`${formatMoney(sum.perDay)} per day`, sum.budgetUsed !== null ? `${Math.round(sum.budgetUsed * 100)}% of the ${formatMoney(trip.budget!)} budget` : null]
+    footer: [
+      `${formatMoney(sum.perDay)} per ${r.outside.count ? 'trip day' : 'day'}`,
+      r.outside.count ? `${formatMoney(r.outside.rm)} on other dates` : null,
+      sum.budgetUsed !== null ? `${Math.round(sum.budgetUsed * 100)}% of the ${formatMoney(trip.budget!)} budget` : null]
       .filter(Boolean)
       .join(' · '),
   };

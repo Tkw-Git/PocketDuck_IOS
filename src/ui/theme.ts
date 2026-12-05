@@ -2,9 +2,11 @@
 //
 // `colors` is "live": each property reads the active palette, so `colors.card` used while rendering always
 // matches the current theme. Styles made with `themedSheet` are rebuilt (and cached) per theme the same way.
+// The chosen accent (primary, primarySoft, keyPressed) is laid over either palette; see lib/accent.ts.
 // The root (ThemeRoot) remounts the screens when the theme changes, so everything re-renders with the new values.
 
 import type { TextStyle } from 'react-native';
+import { accentColors, DEFAULT_ACCENT, type AccentId } from '../lib/accent';
 
 export type Scheme = 'light' | 'dark';
 export type ThemeMode = Scheme | 'system';
@@ -70,16 +72,36 @@ const dark: Palette = {
 const PALETTES: Record<Scheme, Palette> = { light, dark };
 
 let scheme: Scheme = 'light';
+let accent: AccentId = DEFAULT_ACCENT;
 const listeners = new Set<() => void>();
+
+/** Cache key for everything that depends on the theme. */
+const themeKey = () => `${scheme}-${accent}`;
+const resolved: Record<string, Palette> = {};
+/** The active palette: the mode's palette with the chosen accent laid over it. */
+function active(): Palette {
+  return (resolved[themeKey()] ??= { ...PALETTES[scheme], ...accentColors(accent, scheme, PALETTES[scheme].card) });
+}
 
 export function currentScheme(): Scheme {
   return scheme;
+}
+
+export function currentAccent(): AccentId {
+  return accent;
 }
 
 /** Switch palettes. Called by ThemeRoot; screens re-render because ThemeRoot remounts them. */
 export function setScheme(next: Scheme) {
   if (next === scheme) return;
   scheme = next;
+  listeners.forEach((l) => l());
+}
+
+/** Switch the accent colour. Called by ThemeRoot, the same way as `setScheme`. */
+export function setAccent(next: AccentId) {
+  if (next === accent) return;
+  accent = next;
   listeners.forEach((l) => l());
 }
 
@@ -93,16 +115,16 @@ export function subscribeScheme(l: () => void) {
 /** Live colours: every read returns the active palette's value. */
 export const colors = {} as Palette;
 for (const key of Object.keys(light) as (keyof Palette)[]) {
-  Object.defineProperty(colors, key, { enumerable: true, get: () => PALETTES[scheme][key] });
+  Object.defineProperty(colors, key, { enumerable: true, get: () => active()[key] });
 }
 
 /**
- * Wrap a `StyleSheet.create(...)` factory so it is built once per theme. The returned object has the same keys;
- * reading `st.card` while rendering gives the style for the active theme.
+ * Wrap a `StyleSheet.create(...)` factory so it is built once per theme (mode + accent). The returned object has
+ * the same keys; reading `st.card` while rendering gives the style for the active theme.
  */
 export function themedSheet<T extends object>(factory: () => T): T {
-  const cache: Partial<Record<Scheme, T>> = {};
-  const get = () => (cache[scheme] ??= factory());
+  const cache: Record<string, T> = {};
+  const get = () => (cache[themeKey()] ??= factory());
   const out = {} as T;
   for (const key of Object.keys(get()) as (keyof T)[]) {
     Object.defineProperty(out, key, { enumerable: true, get: () => get()[key] });

@@ -82,29 +82,45 @@ export interface TripTxn {
 export interface TripSummary {
   rm: number;
   foreign: number; // minor units in the trip currency (spends recorded in it)
-  perDay: number; // RM sen per day so far (or for the whole trip once it has ended)
+  /** RM sen per trip day so far (or for the whole trip once it has ended). Only spending dated on the trip's own days. */
+  perDay: number;
   byCategory: { key: string | null; rm: number }[];
+  /** Days of the trip that have spending. Records dated outside the trip are in `outside` instead. */
   byDay: { date: string; rm: number }[];
+  /** Records picked into the trip by hand but dated before or after it (a hotel booked weeks ahead). In `rm`, not `byDay`. */
+  outside: { rm: number; count: number };
   budgetUsed: number | null; // 0..1+
 }
+
+const onTrip = (t: TripLike, date: string) => {
+  const d = date.slice(0, 10);
+  return d >= t.start_date && d <= t.end_date;
+};
 
 export function summariseTrip(t: TripLike & { currency: string; budget: number | null }, txns: TripTxn[], today: string): TripSummary {
   const rm = txns.reduce((s, x) => s + x.amount, 0);
   const foreign = txns.filter((x) => x.orig_currency === t.currency && x.orig_amount != null).reduce((s, x) => s + (x.orig_amount ?? 0), 0);
   const cat = new Map<string | null, number>();
   const day = new Map<string, number>();
+  const outside = { rm: 0, count: 0 };
   for (const x of txns) {
     cat.set(x.category_id, (cat.get(x.category_id) ?? 0) + x.amount);
-    day.set(x.date, (day.get(x.date) ?? 0) + x.amount);
+    if (onTrip(t, x.date)) day.set(x.date, (day.get(x.date) ?? 0) + x.amount);
+    else {
+      outside.rm += x.amount;
+      outside.count += 1;
+    }
   }
   const end = today < t.end_date ? today : t.end_date;
   const daysSoFar = today < t.start_date ? 1 : Math.max(1, daysBetween(t.start_date, end) + 1);
+  // Per trip day counts only the trip's own days: a hotel picked in from weeks before is in the total, not the pace.
   return {
     rm,
     foreign,
-    perDay: Math.round(rm / daysSoFar),
+    perDay: Math.round((rm - outside.rm) / daysSoFar),
     byCategory: [...cat.entries()].map(([key, v]) => ({ key, rm: v })).sort((a, b) => b.rm - a.rm),
     byDay: [...day.entries()].map(([date, v]) => ({ date, rm: v })).sort((a, b) => a.date.localeCompare(b.date)),
+    outside,
     budgetUsed: t.budget ? rm / t.budget : null,
   };
 }
@@ -119,13 +135,15 @@ export interface TripReport<T extends TripTxn> {
   busiest: { date: string; day: number; rm: number } | null;
   /** Trip days up to today with nothing spent. */
   noSpendDays: number;
+  /** Records picked into the trip by hand but dated before or after it (a hotel booked weeks ahead). Not in `days`. */
+  outside: { rm: number; count: number };
   /** The biggest records in RM, at most `top`. */
   biggest: T[];
   /** What was paid in each currency (RM-typed records under "MYR"), with the RM it came to. Biggest RM first. */
   currencies: { code: string; foreign: number; rm: number; count: number }[];
 }
 
-/** Everything the trip report shows, from the trip's records (already limited to the trip dates). */
+/** Everything the trip report shows, from the trip's records (mostly inside the trip dates; see `outside`). */
 export function tripReport<T extends TripTxn>(t: TripLike & { currency: string; budget: number | null }, txns: T[], today: string, top = 5): TripReport<T> {
   const summary = summariseTrip(t, txns, today);
   const total = summary.rm;
@@ -159,6 +177,7 @@ export function tripReport<T extends TripTxn>(t: TripLike & { currency: string; 
     days,
     busiest,
     noSpendDays: days.filter((d) => !d.future && d.rm === 0).length,
+    outside: summary.outside,
     biggest: [...txns].sort((a, b) => b.amount - a.amount || a.date.localeCompare(b.date)).slice(0, top),
     currencies: [...cur.entries()].map(([code, v]) => ({ code, ...v })).sort((a, b) => b.rm - a.rm),
   };

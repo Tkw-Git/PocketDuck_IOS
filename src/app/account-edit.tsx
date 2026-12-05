@@ -255,7 +255,14 @@ export default function AccountEdit() {
   const autoColor = provider?.color ?? '#1F5C4A';
 
   return (
-    <Screen>
+    <Screen
+      footer={
+        <>
+          {!isNew ? <Button title="Delete" icon="trash-outline" kind="danger" onPress={remove} /> : null}
+          <Button title="Save" icon="checkmark" onPress={save} loading={saving} style={{ flex: 1 }} />
+        </>
+      }
+    >
       <Stack.Screen options={{ title: isNew ? 'New account' : name || 'Account' }} />
 
       <View style={st.valueHead}>
@@ -436,8 +443,6 @@ export default function AccountEdit() {
         <Switch value={include} onValueChange={setInclude} trackColor={{ true: colors.primary }} />
       </View>
 
-      <Button title="Save" icon="checkmark" onPress={save} loading={saving} />
-      {!isNew ? <Button title="Delete account" icon="trash-outline" kind="danger" onPress={remove} style={{ marginTop: space.sm }} /> : null}
     </Screen>
   );
 }

@@ -190,6 +190,31 @@ describe('migration V7 (currencies, one per account)', () => {
   });
 });
 
+describe('migration V9 (trips by date)', () => {
+  it('keeps what every trip counted: tagged spending inside it, and nothing else', () => {
+    const db = new DatabaseSync(':memory:');
+    for (const m of MIGRATIONS.slice(0, 8)) db.exec(m);
+    const trip = db.prepare('INSERT INTO trips (id,name,start_date,end_date,deleted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?)');
+    trip.run('jp', 'Japan', '2026-10-01', '2026-10-10', null, T, T);
+    trip.run('osaka', 'Osaka', '2026-10-05', '2026-10-06', null, T, T); // inside Japan, shorter
+    trip.run('old', 'Gone', '2026-09-01', '2026-09-03', T, T, T); // deleted
+    const t = db.prepare('INSERT INTO transactions (id,type,amount,account_id,date,source,trip_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)');
+    t.run('a', 'expense', 100, 'c', '2026-10-02', 'manual', 'jp', T, T); // counted; only Japan that day → by date
+    t.run('b', 'expense', 100, 'c', '2026-10-05', 'manual', 'jp', T, T); // counted for Japan, but Osaka is shorter → kept
+    t.run('c', 'expense', 100, 'c', '2026-10-03', 'import', null, T, T); // untagged import → kept off
+    t.run('d', 'expense', 100, 'c', '2026-10-03', 'manual', null, T, T); // untagged, not imported → by date
+    t.run('e', 'expense', 100, 'c', '2026-10-20', 'manual', 'jp', T, T); // tag outside the trip, no trip that day
+    t.run('f', 'expense', 100, 'c', '2026-10-05', 'manual', 'old', T, T); // tag to a deleted trip, Osaka covers it
+    t.run('g', 'income', 100, 'c', '2026-10-02', 'manual', 'jp', T, T); // trips count spending only
+    t.run('h', 'expense', 100, 'c', '2026-10-06', 'manual', 'osaka', T, T); // counted; Japan covers it too → kept
+
+    db.exec(MIGRATIONS[8]);
+
+    const tags = Object.fromEntries((db.prepare('SELECT id, trip_id FROM transactions ORDER BY id').all() as { id: string; trip_id: string | null }[]).map((r) => [r.id, r.trip_id]));
+    expect(tags).toEqual({ a: null, b: 'jp', c: '-', d: null, e: null, f: '-', g: null, h: 'osaka' });
+  });
+});
+
 it('clears all user tables and restores the built-in categories only', async () => {
   const db = new DatabaseSync(':memory:');
   for (const migration of MIGRATIONS) db.exec(migration);

@@ -48,7 +48,11 @@ export default function TripScreen() {
           const cat = c.key ? lk.category.get(c.key) : null;
           return { key: c.key ?? 'none', label: cat?.name ?? 'Uncategorised', color: cat?.color ?? colors.muted, rm: c.rm };
         })
-      : sum.byDay.map((d) => ({ key: d.date, label: shortDate(d.date), color: colors.primary, rm: d.rm }));
+      : [
+          ...sum.byDay.map((d) => ({ key: d.date, label: shortDate(d.date), color: colors.primary, rm: d.rm })),
+          // Picked in by hand but dated before or after the trip (a hotel booked ahead): one row, after the trip days.
+          ...(sum.outside.count ? [{ key: 'outside', label: 'Other dates', color: colors.muted, rm: sum.outside.rm }] : []),
+        ];
   const max = Math.max(1, ...rows.map((r) => r.rm));
   const money = (c: number) => (hidden ? MASK : formatMoney(c));
 
@@ -73,7 +77,7 @@ export default function TripScreen() {
           {trip.currency !== 'MYR' && sum.foreign ? <Text style={st.foreign}>{hidden ? '••••' : formatForeign(sum.foreign, trip.currency)}</Text> : null}
         </View>
         <Text style={st.meta}>
-          {money(sum.perDay)}/day · {tripLength(trip)} days{trip.fx_rate && trip.currency !== 'MYR' ? ` · ${rateLabel(trip.currency, trip.fx_rate)}` : ''}
+          {money(sum.perDay)}/trip day ·{tripLength(trip)} days{trip.fx_rate && trip.currency !== 'MYR' ? ` · ${rateLabel(trip.currency, trip.fx_rate)}` : ''}
         </Text>
         {sum.budgetUsed !== null ? (
           <View style={{ marginTop: space.md }}>

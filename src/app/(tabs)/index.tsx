@@ -56,7 +56,7 @@ export default function Home() {
       const compare = prev && prevTotals ? { ...prev, expense: prevTotals.expense } : null;
       // Only while a trip is on, and only the goal closest to its date: Home stays short.
       const t = tripOn(trips, today());
-      const trip = t ? { trip: t, status: tripStatus(t, today()), sum: summariseTrip(t, await tripTransactions(db, t.id), today()) } : null;
+      const trip = t ? { trip: t, status: tripStatus(t, today()), sum: summariseTrip(t, await tripTransactions(db, t.id, trips), today()) } : null;
       return { lk, totals, spend, budgets, pending, nw, debts, trip, goal: pickHomeGoal(goals), upcoming, compare };
     },
     [period],

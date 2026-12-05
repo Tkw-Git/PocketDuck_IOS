@@ -2,13 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 import { addDays, addMonths, longDate, monthGrid, monthLabel, monthOf, today, weekdayShort } from '../lib/dates';
 import { Icon } from './components';
+import { TimeWheel, nowTime } from './TimeWheel';
 import { colors, radius, space, themedSheet } from './theme';
 
 const STRIP_DAYS = 10; // days each side of today in the quick strip
 const STRIP_W = 64;
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
-const MINUTES = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'));
 
 type Props = {
   date: string;
@@ -43,14 +42,13 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
     return () => clearTimeout(id);
   }, [strip, date, t]);
 
-  const [hh, mm] = (time ?? '').split(':');
-  const setTime = (h: string, m: string) => onChangeTime(`${h}:${m}`);
+  const timeMode = !noTime && !!time && editTime;
 
   return (
     <View>
       <View style={st.head}>
         <View>
-          <Text style={st.title}>Date</Text>
+          <Text style={st.title}>{timeMode ? 'Time' : 'Date'}</Text>
           <Text style={st.sub}>{longDate(date)}{date > t ? ' · future' : ''}</Text>
         </View>
         <Pressable accessibilityLabel="Close" onPress={onClose} hitSlop={10} style={st.close}>
@@ -58,6 +56,10 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
         </Pressable>
       </View>
 
+      {timeMode ? (
+        <TimeWheel time={time} onChange={onChangeTime} onRemove={() => (onChangeTime(null), setEditTime(false))} onDone={() => setEditTime(false)} />
+      ) : (
+      <>
       <ScrollView ref={stripRef} horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: space.md }}>
         {strip.map((d) => {
           const on = d === date;
@@ -134,7 +136,8 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
         </Text>
         {time ? (
           <>
-            <Pressable onPress={() => setEditTime((v) => !v)} style={st.timeChip}>
+            <Pressable onPress={() => setEditTime(true)} style={st.timeChip} accessibilityLabel={`Time ${time}. Tap to change`}>
+              <Icon name="pencil" size={12} color={colors.primary} />
               <Text style={{ color: colors.primary, fontWeight: '700' }}>{time}</Text>
             </Pressable>
             <Pressable onPress={() => (onChangeTime(null), setEditTime(false))} hitSlop={8} accessibilityLabel="Remove time">
@@ -143,11 +146,7 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
           </>
         ) : (
           <Pressable
-            onPress={() => {
-              const d = new Date();
-              setTime(String(d.getHours()).padStart(2, '0'), String(Math.floor(d.getMinutes() / 5) * 5).padStart(2, '0'));
-              setEditTime(true);
-            }}
+            onPress={() => (onChangeTime(nowTime()), setEditTime(true))}
             style={st.timeChip}
           >
             <Text style={{ color: colors.primary, fontWeight: '700' }}>+ Add time</Text>
@@ -155,24 +154,8 @@ export function DatePanel({ date, time, onPickDate, onChangeTime, onClose, noTim
         )}
       </View>
       )}
-      {!noTime && time && editTime ? (
-        <View style={{ gap: space.sm }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {HOURS.map((h) => (
-              <Pressable key={h} onPress={() => setTime(h, mm || '00')} style={[st.tick, h === hh && st.tickOn]}>
-                <Text style={[st.tickText, h === hh && { color: '#fff' }]}>{h}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {MINUTES.map((m) => (
-              <Pressable key={m} onPress={() => setTime(hh || '12', m)} style={[st.tick, m === mm && st.tickOn]}>
-                <Text style={[st.tickText, m === mm && { color: '#fff' }]}>:{m}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      ) : null}
+      </>
+      )}
     </View>
   );
 }
@@ -253,9 +236,6 @@ const st = themedSheet(() =>
   monthCell: { width: '25%', paddingVertical: 12, alignItems: 'center', borderRadius: radius.sm },
   monthCellText: { fontSize: 14, color: colors.text },
   timeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: space.md, paddingTop: space.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
-  timeChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.line },
-  tick: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.sm, backgroundColor: colors.pressed, marginRight: 6 },
-  tickOn: { backgroundColor: colors.primary },
-  tickText: { fontSize: 14, fontWeight: '600', color: colors.text },
+  timeChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.line },
   }),
 );

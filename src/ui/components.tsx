@@ -16,6 +16,7 @@ import { colors, radius, space, themedSheet } from './theme';
 import { formatMoney } from '../lib/money';
 import { MASK, useAmountsHidden } from './privacy';
 import { useKeyboardHeight } from './keyboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
@@ -24,9 +25,24 @@ export function Icon({ name, size = 20, color = colors.text }: { name: string; s
   return <Ionicons name={n} size={size} color={color} />;
 }
 
-export function Screen({ children, scroll = true, refreshControl }: { children: React.ReactNode; scroll?: boolean; refreshControl?: React.ReactElement<any> }) {
+/**
+ * A padded, scrolling screen. `footer` (Save, Delete) stays fixed at the bottom, outside the scroll, and rides
+ * above the keyboard, so it is always in reach without scrolling to the end of a long form.
+ */
+export function Screen({ children, scroll = true, refreshControl, footer }: { children: React.ReactNode; scroll?: boolean; refreshControl?: React.ReactElement<any>; footer?: React.ReactNode }) {
   const kb = useKeyboardHeight();
+  const insets = useSafeAreaInsets();
   if (!scroll) return <View style={[styles.screen, { padding: space.lg }]}>{children}</View>;
+  if (footer)
+    return (
+      <View style={styles.screen}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: space.xl }} keyboardShouldPersistTaps="handled" refreshControl={refreshControl}>
+          {children}
+        </ScrollView>
+        {/* Never below the gesture bar: a stylus toolbar or floating keyboard reports a tiny keyboard height. */}
+        <View style={[styles.footer, { paddingBottom: Math.max(kb ? kb + space.sm : 0, insets.bottom, space.md) }]}>{footer}</View>
+      </View>
+    );
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: space.lg, paddingBottom: 48 + kb }} keyboardShouldPersistTaps="handled" refreshControl={refreshControl}>
       {children}
@@ -225,6 +241,20 @@ export function Banner({ text, kind = 'info', onPress }: { text: string; kind?: 
 export const styles = themedSheet(() =>
   StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  footer: {
+    flexDirection: 'row',
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    backgroundColor: colors.card,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: -2 },
+  },
   card: { backgroundColor: colors.card, borderRadius: radius.lg, padding: space.lg, marginBottom: space.md, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.sm, marginTop: space.sm },
   title: { fontSize: 16, fontWeight: '700', color: colors.text },

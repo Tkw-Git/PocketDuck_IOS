@@ -6,7 +6,7 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import { BACKUP_TABLES, listAccounts, listCategories, listTransactions } from '../db/repo';
-import { GOLD_FIXUP_SQL, SCHEMA_VERSION } from '../db/schema';
+import { GOLD_FIXUP_SQL, SCHEMA_VERSION, TRIP_TAGS_FIXUP_SQL } from '../db/schema';
 import { toCsv } from '../lib/csv';
 import { expectExternal } from './appLock';
 import { today } from '../lib/dates';
@@ -76,6 +76,8 @@ export async function pickAndRestore(db: SQLiteDatabase): Promise<number | null>
     }
     // Backups made before schema 2 still use the old gold id.
     if ((Number(data.schema) || 1) < 2) await db.execAsync(GOLD_FIXUP_SQL);
+    // Backups made before schema 9 hold the old automatic trip tags; now trip_id means a hand pick (see V9).
+    if ((Number(data.schema) || 1) < 9) await db.execAsync(TRIP_TAGS_FIXUP_SQL);
   });
   return n;
 }

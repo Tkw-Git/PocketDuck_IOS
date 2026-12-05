@@ -8,6 +8,7 @@ import { readSheet } from 'read-excel-file/universal';
 import * as repo from '../db/repo';
 import { parseCsv, type Cell, type ImportPlan, type Ref } from '../lib/importer';
 import { merchantKey } from '../lib/merchant';
+import { NO_TRIP } from './trips';
 import type { AiBalance, AiTrip } from '../lib/aiImport';
 
 export interface PickedSheet {
@@ -89,10 +90,19 @@ export async function commitImport(db: SQLiteDatabase, plan: ImportPlan, extras:
       accId.set(lc(b.name), id);
       created.add(id);
     }
-    // Trips: reuse by name, else create. Only rows the AI tagged are linked (not every record in the date range).
+    // Trips: reuse by name, else create. Every record in a trip's dates counts toward it by date; a row's tag only
+    // matters where trips overlap (it pins the row to the named trip).
+    // A tag is kept only for rows dated inside that trip: a kept trip_id counts as picked by hand (any date), so a
+    // tag outside the dates would pull the row into the trip. Untagged rows follow the dates as usual.
     const tripId = new Map<string, string>();
+    const tripDates = new Map<string, { start: string; end: string }>();
     if (plan.txns.some((x) => x.trip)) {
-      for (const h of await db.getAllAsync<{ id: string; name: string }>('SELECT id, name FROM trips WHERE deleted_at IS NULL')) tripId.set(lc(h.name), h.id);
+      for (const h of await db.getAllAsync<{ id: string; name: string; start_date: string; end_date: string }>(
+        'SELECT id, name, start_date, end_date FROM trips WHERE deleted_at IS NULL',
+      )) {
+        tripId.set(lc(h.name), h.id);
+        tripDates.set(h.id, { start: h.start_date, end: h.end_date });
+      }
       for (const tr of extras.trips ?? []) {
         if (tripId.has(lc(tr.name)) || !plan.txns.some((x) => x.trip && lc(x.trip) === lc(tr.name))) continue;
         const id = repo.uid();
@@ -101,8 +111,20 @@ export async function commitImport(db: SQLiteDatabase, plan: ImportPlan, extras:
           [id, tr.name, tr.start, tr.end, t, t],
         );
         tripId.set(lc(tr.name), id);
+        tripDates.set(id, { start: tr.start, end: tr.end });
       }
     }
+    // A tagged row dated outside its trip is kept off whichever other trip covers that day (NO_TRIP), so it never
+    // lands in a trip the file didn't name.
+    const taggedTrip = (x: (typeof plan.txns)[number]) => {
+      const id = x.trip ? tripId.get(lc(x.trip)) : undefined;
+      if (!id) return null;
+      const d = tripDates.get(id);
+      const day = x.date.slice(0, 10);
+      if (d && d.start <= day && day <= d.end) return id;
+      const covered = [...tripDates.values()].some((o) => o.start <= day && day <= o.end);
+      return covered && x.type === 'expense' ? NO_TRIP : null;
+    };
     // Parents before children.
     const cats = [...plan.newCategories].sort((x, y) => Number(!!x.parent && 'key' in x.parent) - Number(!!y.parent && 'key' in y.parent));
     for (const c of cats) {
@@ -121,7 +143,7 @@ export async function commitImport(db: SQLiteDatabase, plan: ImportPlan, extras:
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'import',?,?,?)`,
         [
           repo.uid(), x.type, x.amount, 'MYR', resolve(x.account), resolve(x.toAccount), categoryId, x.date, x.time, x.merchant, key, x.note,
-          (x.trip ? tripId.get(lc(x.trip)) : null) ?? null, t, t,
+          taggedTrip(x), t, t,
         ],
       );
       if (categoryId && key) learned.set(key, categoryId); // latest row wins

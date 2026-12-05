@@ -33,7 +33,7 @@ export default function Budgets() {
   };
 
   return (
-    <Screen>
+    <Screen footer={<Button title="Save budgets" icon="checkmark" onPress={saveAll} disabled={!Object.keys(edits).length} style={{ flex: 1 }} />}>
       {data.ov.total ? (
         <Card>
           <BudgetRow name="All budgets this month" pace={data.ov.total} />
@@ -72,7 +72,6 @@ export default function Budgets() {
           );
         })}
       </Card>
-      <Button title="Save budgets" icon="checkmark" onPress={saveAll} disabled={!Object.keys(edits).length} />
     </Screen>
   );
 }

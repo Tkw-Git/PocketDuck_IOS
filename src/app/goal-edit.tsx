@@ -78,7 +78,14 @@ export default function GoalEdit() {
     ]);
 
   return (
-    <Screen>
+    <Screen
+      footer={
+        <>
+          {id ? <Button title="Delete" icon="trash-outline" kind="danger" onPress={remove} /> : null}
+          <Button title={id ? 'Save goal' : 'Add goal'} icon="checkmark" onPress={save} loading={busy} style={{ flex: 1 }} />
+        </>
+      }
+    >
       <Stack.Screen options={{ title: id ? 'Edit goal' : 'New goal' }} />
       <Card>
         <Label>Goal</Label>
@@ -105,8 +112,6 @@ export default function GoalEdit() {
           <Muted style={{ fontSize: 12 }}>Add amounts on the goal as you put money aside. It’s a tracker: your accounts don’t change.</Muted>
         )}
       </Card>
-      <Button title={id ? 'Save goal' : 'Add goal'} icon="checkmark" onPress={save} loading={busy} style={{ marginBottom: space.sm }} />
-      {id ? <Button title="Delete goal" icon="trash-outline" kind="danger" onPress={remove} /> : null}
     </Screen>
   );
 }

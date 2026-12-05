@@ -12,10 +12,8 @@ import { ThemeRoot } from '../ui/ThemeRoot';
 import { AppLock } from '../ui/AppLock';
 import { NotifInbox } from '../ui/NotifInbox';
 import { RecurringRunner } from '../ui/RecurringRunner';
-import { initCrashReporting, withCrashReporting } from '../services/crash';
 import { DB_NAME, registerDailyTask } from '../services/background';
 
-initCrashReporting();
 installWebAlert();
 
 function RootLayout() {
@@ -91,4 +89,4 @@ function AppStack() {
   );
 }
 
-export default withCrashReporting(RootLayout);
+export default RootLayout;

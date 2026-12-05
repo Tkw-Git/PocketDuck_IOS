@@ -36,12 +36,11 @@ export default function AssetValue() {
   };
 
   return (
-    <Screen>
+    <Screen footer={<Button title="Save" icon="checkmark" onPress={save} style={{ flex: 1 }} />}>
       <Stack.Screen options={{ title: acc ? `Update ${acc.name}` : 'Update value' }} />
       <AmountField label="Current value (RM)" value={value} onChange={setValue} autoOpen placeholder="e.g. from your KWSP app or ASB statement" />
       <DateField label="As of" value={date} onChange={setDate} />
       {acc?.interest_rate ? <Muted style={{ marginBottom: space.md }}>Interest of {acc.interest_rate}% p.a. is added automatically from this date.</Muted> : null}
-      <Button title="Save" icon="checkmark" onPress={save} />
     </Screen>
   );
 }

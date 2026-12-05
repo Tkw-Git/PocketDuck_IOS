@@ -100,7 +100,14 @@ export default function TripEdit() {
     ]);
 
   return (
-    <Screen>
+    <Screen
+      footer={
+        <>
+          {id ? <Button title="Delete" icon="trash-outline" kind="danger" onPress={remove} /> : null}
+          <Button title={id ? 'Save trip' : 'Add trip'} icon="checkmark" onPress={save} loading={busy} style={{ flex: 1 }} />
+        </>
+      }
+    >
       <Stack.Screen options={{ title: id ? 'Edit trip' : 'New trip' }} />
       <Card>
         <Label>Trip name</Label>
@@ -143,8 +150,6 @@ export default function TripEdit() {
         <Muted style={{ fontSize: 12 }}>Records between the dates are added to the trip, including ones already saved.</Muted>
       </Card>
 
-      <Button title={id ? 'Save trip' : 'Add trip'} icon="checkmark" onPress={save} loading={busy} style={{ marginBottom: space.sm }} />
-      {id ? <Button title="Delete trip" icon="trash-outline" kind="danger" onPress={remove} /> : null}
     </Screen>
   );
 }

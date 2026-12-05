@@ -1,12 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSQLiteContext } from 'expo-sqlite';
+import React from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Account } from '../db/repo';
-import * as repo from '../db/repo';
 import { Icon } from './components';
 import { bankLogo } from './BankLogo';
 import { sheetStyles } from './DateSheet';
-import { useKeyboardHeight } from './keyboard';
 import { colors, radius, space, themedSheet } from './theme';
 import { cardColor } from '../lib/banks';
 
@@ -21,9 +18,10 @@ function SheetHead({ title, onClose }: { title: string; onClose: () => void }) {
   );
 }
 
-/** Pick one account from a list. */
-export function AccountSheet({ visible, title = 'Account', accounts, value, exclude, onPick, onClose }: { visible: boolean; title?: string; accounts: Account[]; value: string | null; exclude?: string | null; onPick: (id: string) => void; onClose: () => void }) {
+/** Pick one account from a list. With nothing to pick, says so and offers `onAdd` (Add account) instead of an empty sheet. */
+export function AccountSheet({ visible, title = 'Account', accounts, value, exclude, onPick, onClose, onAdd }: { visible: boolean; title?: string; accounts: Account[]; value: string | null; exclude?: string | null; onPick: (id: string) => void; onClose: () => void; onAdd?: () => void }) {
   const list = accounts.filter((a) => !a.archived && a.id !== exclude);
+  const hasOthers = accounts.some((a) => !a.archived);
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <Pressable style={sheetStyles.backdrop} onPress={onClose} accessibilityLabel="Close" />
@@ -44,59 +42,54 @@ export function AccountSheet({ visible, title = 'Account', accounts, value, excl
               </Pressable>
             );
           })}
+          {list.length === 0 ? (
+            <Text style={st.empty}>{hasOthers ? 'No other account to pick. Add another account first.' : 'No accounts yet. Add one first.'}</Text>
+          ) : null}
+          {onAdd ? (
+            <Pressable accessibilityRole="button" onPress={() => (onClose(), onAdd())} style={st.row}>
+              <View style={[st.icon, { backgroundColor: colors.primarySoft }]}>
+                <Icon name="add" size={18} color={colors.primary} />
+              </View>
+              <Text style={[st.rowText, { color: colors.primary }]}>Add account</Text>
+            </Pressable>
+          ) : null}
         </ScrollView>
       </View>
     </Modal>
   );
 }
 
-/** Type a merchant / payer with suggestions from past transactions. */
-export function MerchantSheet({ visible, label, value, placeholder, onChange, onClose }: { visible: boolean; label: string; value: string; placeholder: string; onChange: (v: string) => void; onClose: () => void }) {
-  const db = useSQLiteContext();
-  const [text, setText] = useState(value);
-  const [suggest, setSuggest] = useState<string[]>([]);
-  const kb = useKeyboardHeight();
-
-  useEffect(() => {
-    let live = true;
-    repo.recentMerchants(db, text.trim(), 8).then((r) => {
-      if (live) setSuggest(r.map((x) => x.merchant).filter((m) => m.toLowerCase() !== text.trim().toLowerCase()));
-    });
-    return () => {
-      live = false;
-    };
-  }, [db, text]);
-
-  const done = (v = text) => {
-    onChange(v.trim());
-    onClose();
+/**
+ * Which trip a record counts toward. `value`: null = by date (shows `auto`), a trip id = picked by hand,
+ * `noTrip` = kept off every trip.
+ */
+export function TripSheet({ visible, trips, value, auto, noTrip, onPick, onClose }: { visible: boolean; trips: { id: string; name: string; start_date: string; end_date: string }[]; value: string | null; auto: string | null; noTrip: string; onPick: (v: string | null) => void; onClose: () => void }) {
+  const row = (key: string, v: string | null, icon: string, title: string, sub?: string) => {
+    const on = v === value;
+    return (
+      <Pressable key={key} accessibilityRole="radio" accessibilityState={{ selected: on }} onPress={() => (onPick(v), onClose())} style={[st.row, on && { backgroundColor: colors.primarySoft }]}>
+        <View style={[st.icon, { backgroundColor: colors.primarySoft }]}>
+          <Icon name={icon} size={18} color={colors.primary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={st.rowText}>{title}</Text>
+          {sub ? <Text style={st.sub}>{sub}</Text> : null}
+        </View>
+        {on ? <Icon name="checkmark" size={18} color={colors.primary} /> : null}
+      </Pressable>
+    );
   };
-
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={() => done()} onShow={() => setText(value)}>
-      <Pressable style={sheetStyles.backdrop} onPress={() => done()} accessibilityLabel="Close" />
-      <View style={[sheetStyles.sheet, kb ? { paddingBottom: space.xl + kb } : null]}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <Pressable style={sheetStyles.backdrop} onPress={onClose} accessibilityLabel="Close" />
+      <View style={[sheetStyles.sheet, { maxHeight: '70%' }]}>
         <View style={sheetStyles.handle} />
-        <SheetHead title={label} onClose={() => done()} />
-        <TextInput
-          value={text}
-          onChangeText={setText}
-          placeholder={placeholder}
-          placeholderTextColor={colors.faint}
-          autoFocus
-          returnKeyType="done"
-          onSubmitEditing={() => done()}
-          style={st.input}
-        />
-        {suggest.length ? (
-          <View style={st.chips}>
-            {suggest.map((m) => (
-              <Pressable key={m} onPress={() => done(m)} style={st.chip}>
-                <Text style={st.chipText} numberOfLines={1}>{m}</Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
+        <SheetHead title="Trip" onClose={onClose} />
+        <ScrollView>
+          {row('auto', null, 'calendar-outline', 'By date', auto ? `Now: ${auto}` : 'No trip on this date')}
+          {trips.map((t) => row(t.id, t.id, 'airplane-outline', t.name, `${t.start_date} – ${t.end_date}`))}
+          {row('none', noTrip, 'close-circle-outline', 'Not on a trip')}
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -110,10 +103,8 @@ const st = themedSheet(() =>
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: 10, paddingHorizontal: space.sm, borderRadius: radius.md },
   icon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowText: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
+  sub: { fontSize: 12, color: colors.sub, marginTop: 1 },
+  empty: { fontSize: 14, color: colors.sub, paddingVertical: space.md, paddingHorizontal: space.sm },
   curTag: { fontSize: 12, fontWeight: '700', color: colors.sub, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, backgroundColor: colors.segment, marginRight: 6 },
-  input: { borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: colors.text, backgroundColor: colors.card },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: space.md },
-  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: colors.line, maxWidth: 220 },
-  chipText: { fontSize: 13, fontWeight: '600', color: colors.text },
   }),
 );

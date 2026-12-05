@@ -164,7 +164,7 @@ export default function NewHolding() {
   }
 
   return (
-    <Screen>
+    <Screen footer={<Button title="Save holding" icon="checkmark" onPress={save} loading={saving} style={{ flex: 1 }} />}>
       <Card>
         <Text style={{ fontSize: 18, fontWeight: '800', color: colors.text }}>{picked.name}</Text>
         <Muted>
@@ -208,7 +208,6 @@ export default function NewHolding() {
           : 'Records what you hold today. No money is moved.'}
       </Muted>
       {quote && Number(qty) > 0 ? <Muted style={{ marginBottom: space.md }}>Worth now ≈ {formatMoney(Math.round(Number(qty) * quote.price_myr * 100))}</Muted> : null}
-      <Button title="Save holding" icon="checkmark" onPress={save} loading={saving} />
     </Screen>
   );
 }

@@ -100,6 +100,18 @@ describe('trips: report', () => {
     expect(effectiveRate(0, 'JPY', 0)).toBeNull();
   });
 
+  it('keeps records dated outside the trip (picked by hand) out of the days but in the total', () => {
+    const hotel = { id: 'h', amount: 50000, orig_amount: null, orig_currency: null, category_id: null, date: '2026-10-01' };
+    const withHotel = tripReport(t, [...txns, hotel], '2026-11-23');
+    expect(r.outside).toEqual({ rm: 0, count: 0 });
+    expect(withHotel.outside).toEqual({ rm: 50000, count: 1 });
+    expect(withHotel.summary.rm).toBe(15652 + 50000);
+    expect(withHotel.days.reduce((s, d) => s + d.rm, 0) + withHotel.outside.rm).toBe(withHotel.summary.rm);
+    expect(withHotel.summary.perDay).toBe(r.summary.perDay); // the daily pace ignores the pre-booked hotel
+    expect(withHotel.summary.outside).toEqual({ rm: 50000, count: 1 });
+    expect(withHotel.summary.byDay.map((d) => d.date)).toEqual(r.summary.byDay.map((d) => d.date)); // not a day of the trip
+  });
+
   it('handles a trip with no spending', () => {
     const empty = tripReport(t, [], '2026-11-19');
     expect(empty.busiest).toBeNull();

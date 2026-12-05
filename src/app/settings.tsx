@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Platform, Switch, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, Switch, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import * as SecureStore from 'expo-secure-store';
@@ -7,8 +7,9 @@ import * as repo from '../db/repo';
 import { AI_KEY, DEEPSEEK_KEY, DEFAULT_DEEPSEEK_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_MODEL, GROQ_KEY, keyNameFor, loadAiConfig, type AiProvider, type ShareMode } from '../services/ai';
 import { exportBackup, exportCsv, pickAndRestore } from '../services/backup';
 import { Button, Card, Field, Icon, Label, ListRow, Muted, Screen, Segmented, Title } from '../ui/components';
-import { colors, space } from '../ui/theme';
-import { resetTheme, useThemeMode } from '../ui/ThemeRoot';
+import { colors, currentScheme, space } from '../ui/theme';
+import { resetTheme, useAccent, useThemeMode } from '../ui/ThemeRoot';
+import { ACCENT_IDS, ACCENTS } from '../lib/accent';
 import { SecurityCard } from '../ui/SecurityCard';
 import { deleteAllData } from '../services/resetData';
 import { resetAmountsVisibility } from '../ui/privacy';
@@ -38,6 +39,7 @@ const PROVIDER_INFO: Record<AiProvider, { about: string; keyUrl: string; keyLink
 
 export default function Settings() {
   const [themeMode, setThemeMode] = useThemeMode();
+  const [accent, setAccent] = useAccent();
   const db = useSQLiteContext();
   const router = useRouter();
   const [provider, setProvider] = useState<AiProvider>('deepseek');
@@ -202,6 +204,40 @@ export default function Settings() {
           ]}
         />
         <Muted>System follows your phone&apos;s dark mode setting.</Muted>
+        <View style={{ height: space.sm }} />
+        <Label>Accent colour</Label>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.md }}>
+          {ACCENT_IDS.map((id) => {
+            const selected = id === accent;
+            return (
+              <Pressable
+                key={id}
+                onPress={() => setAccent(id)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}
+                accessibilityLabel={ACCENTS[id].label}
+                hitSlop={4}
+                style={{ alignItems: 'center', gap: space.xs }}
+              >
+                <View
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    backgroundColor: ACCENTS[id][currentScheme()],
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderWidth: 3,
+                    borderColor: selected ? colors.text : 'transparent',
+                  }}
+                >
+                  {selected ? <Icon name="checkmark" size={20} color="#fff" /> : null}
+                </View>
+                <Text style={{ fontSize: 12, color: selected ? colors.text : colors.sub, fontWeight: selected ? '700' : '400' }}>{ACCENTS[id].label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </Card>
 
       <SecurityCard />

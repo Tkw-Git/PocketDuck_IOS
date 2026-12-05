@@ -66,7 +66,7 @@ export default function TradeScreen() {
   const cur = h?.quote_currency ?? 'MYR';
   const title = kind === 'buy' ? 'Buy more' : kind === 'sell' ? 'Sell' : 'Dividend received';
   return (
-    <Screen>
+    <Screen footer={<Button title="Save" icon="checkmark" onPress={save} loading={saving} style={{ flex: 1 }} />}>
       <Stack.Screen options={{ title: `${title}${h ? ` · ${h.name ?? h.symbol}` : ''}` }} />
       {kind !== 'dividend' ? (
         <View style={{ flexDirection: 'row', gap: space.md }}>
@@ -98,7 +98,6 @@ export default function TradeScreen() {
           ? 'Recorded as a transfer between your own accounts, so it is not spending or income and your net worth does not jump.'
           : 'The money stays as cash inside your investment account.'}
       </Muted>
-      <Button title="Save" icon="checkmark" onPress={save} loading={saving} />
     </Screen>
   );
 }

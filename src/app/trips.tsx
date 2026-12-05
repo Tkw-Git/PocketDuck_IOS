@@ -14,7 +14,7 @@ export default function Trips() {
   const { data, error, reload } = useFocusData(async (db) => {
     const trips = await listTrips(db);
     const t = today();
-    return Promise.all(trips.map(async (trip) => ({ trip, status: tripStatus(trip, t), sum: summariseTrip(trip, await tripTransactions(db, trip.id), t) })));
+    return Promise.all(trips.map(async (trip) => ({ trip, status: tripStatus(trip, t), sum: summariseTrip(trip, await tripTransactions(db, trip.id, trips), t) })));
   });
 
   if (!data) {

@@ -18,7 +18,7 @@ export default function Accounts() {
   const hidden = useAmountsHidden();
   if (!data) return <Screen>{null}</Screen>;
   return (
-    <Screen>
+    <Screen footer={<Button title="Add account" icon="add" onPress={() => router.push({ pathname: '/account-edit', params: { id: 'new' } })} style={{ flex: 1 }} />}>
       {data.accounts.length === 0 ? <Empty text="No accounts yet." /> : null}
       {TYPE_ORDER.map((type) => {
         const list = data.accounts.filter((a) => a.account.type === type);
@@ -53,7 +53,6 @@ export default function Accounts() {
           </View>
         );
       })}
-      <Button title="Add account" icon="add" onPress={() => router.push({ pathname: '/account-edit', params: { id: 'new' } })} style={{ marginTop: space.md }} />
     </Screen>
   );
 }
